@@ -36,8 +36,12 @@ function fakeSlack() {
   };
 }
 
-function watcher(slack: ReturnType<typeof fakeSlack>, tracked = new Set<string>(), trustedApps?: string[]) {
-  const state: WatchState = { channels: {}, handled: {} };
+function watcher(
+  slack: ReturnType<typeof fakeSlack>,
+  tracked = new Set<string>(),
+  trustedApps?: string[],
+  state: WatchState = { channels: {}, handled: {} },
+) {
   const fired: Trigger[] = [];
   const w = new ChannelWatcher(slack.api as any, {
     me: ME,
@@ -180,4 +184,81 @@ test("without reactions.list the watcher keeps working", async () => {
   s.say(ME, `<@${BOT}> add a dark mode toggle`);
   await w.scan();
   expect(fired.length).toBe(1);
+});
+
+/** A mention, then a task that won't start: `start` stands in for the bridge's startTask. */
+async function mentionWithFailingStart(start: (t: Trigger) => Promise<void>) {
+  const s = fakeSlack();
+  const { w, fired, state } = watcher(s);
+  await w.scan();
+  const bug = s.say("UALEX", "orders page is slow");
+  const ask = s.reply(bug, ME, `<@${BOT}> take a look`);
+  const deliver = (w as any).opts.onTrigger;
+  (w as any).opts.onTrigger = start;
+  return { s, w, fired, state, ask, restore: () => ((w as any).opts.onTrigger = deliver) };
+}
+
+test("a look that times out after seeing a mention doesn't lose it: the next look starts its task", async () => {
+  const { w, fired, ask, restore } = await mentionWithFailingStart(async () => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  });
+  await w.scan();
+  restore();
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+  await w.scan();
+  expect(fired.length).toBe(1);
+});
+
+test("a mention whose task_request isn't delivered is retried until it is", async () => {
+  let attempts = 0;
+  const { w, fired, ask, restore } = await mentionWithFailingStart(async () => {
+    attempts++;
+    throw new Error("link: push failed");
+  });
+  await w.scan();
+  await w.scan();
+  expect(attempts).toBe(2);
+  restore();
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+});
+
+test("state saved while a task is still starting holds the mention, so a restart still delivers it", async () => {
+  let saved = "";
+  const { s, w, ask, state } = await mentionWithFailingStart(async () => {
+    saved = JSON.stringify(state); // another loop saves the state file mid-look; then the daemon stops
+    throw new Error("stopped");
+  });
+  await w.scan();
+  const after = watcher(s, new Set(), undefined, JSON.parse(saved));
+  await after.w.scan();
+  expect(after.fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+});
+
+test("an undelivered trigger is given up after a day, with a log line", async () => {
+  const s = fakeSlack();
+  const logs: string[] = [];
+  const old: Trigger = {
+    channel: "C1",
+    channelName: "bugs",
+    root: "1.000100",
+    kind: "mention",
+    message: { ts: "1.000100", user: ME, text: `<@${BOT}> hi` },
+  };
+  const state: WatchState = { channels: {}, handled: {}, undelivered: [old] };
+  const w = new ChannelWatcher(s.api as any, {
+    me: ME,
+    bot: BOT,
+    emoji: "mouse",
+    state,
+    isTracked: () => false,
+    onTrigger: async () => {
+      throw new Error("thread_not_found");
+    },
+    log: (...a) => void logs.push(a.join(" ")),
+  });
+  await w.scan();
+  expect(state.undelivered).toBeUndefined();
+  expect(logs.some((l) => l.includes("C1/1.000100") && l.includes("giving up"))).toBe(true);
 });

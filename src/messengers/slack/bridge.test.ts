@@ -107,3 +107,14 @@ test("other Slack errors reach the poll loop", async () => {
   };
   await expect(bridge.pollOnce()).rejects.toThrow("ratelimited");
 });
+
+test("a channel thread Remy starts posting in is read from where the watcher left off", async () => {
+  const { bridge, pushes, threads } = fakeBridge();
+  bridge.state.watch = { channels: { C1: { since: "0", threads: { "100.0": "110.0" } } }, handled: {} };
+  threads["100.0"] = [{ ts: "120.0", user: "U1", text: "<@UBOT> take a look", thread_ts: "100.0" }];
+  // An agent posts in the thread before the watcher read the user's mention, which then skips the followed thread.
+  await bridge.post("on it", { thread: "C1/100.0", session: "basil" });
+  expect(bridge.state.threads["100.0"].lastSeen).toBe("110.0");
+  await bridge.pollChannelThreads(true);
+  expect(pushes.map(([kind, , m]) => [kind, m.thread])).toEqual([["user_message", "C1/100.0"]]);
+});
