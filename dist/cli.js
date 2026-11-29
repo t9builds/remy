@@ -3243,7 +3243,7 @@ class ChannelWatcher {
     try {
       await this.opts.onTrigger(t);
     } catch (e) {
-      const stale = Date.now() / 1000 - Number(t.message.ts) > 24 * 3600;
+      const stale = Date.now() - (state.handled[`${t.channel}:${t.message.ts}`] ?? 0) > 24 * 3600000;
       if (!stale)
         return log(`${where}: task not started, the next look retries it:`, e?.message ?? e);
       log(`${where}: task not started for a day, giving up:`, e?.message ?? e);
@@ -3251,6 +3251,7 @@ class ChannelWatcher {
     state.undelivered = state.undelivered?.filter((x) => x !== t);
     if (!state.undelivered?.length)
       delete state.undelivered;
+    this.opts.save();
   }
   hasMyEmoji(m) {
     return !!m.reactions?.some((r) => r.name === this.opts.emoji && r.users?.includes(this.opts.me));
@@ -3460,6 +3461,7 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
       state: this.state.watch,
       isTracked: (channel, root) => this.state.threads[root]?.channel === channel,
       onTrigger: (t) => this.startTask(t),
+      save: () => this.save(),
       log: (...a) => this.log(...a)
     });
     let tick = 0;

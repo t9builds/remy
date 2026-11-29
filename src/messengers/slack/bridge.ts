@@ -280,6 +280,7 @@ export class SlackBridge implements Messenger {
       state: this.state.watch,
       isTracked: (channel, root) => this.state.threads[root]?.channel === channel,
       onTrigger: (t) => this.startTask(t),
+      save: () => this.save(),
       log: (...a) => this.log(...a),
     });
     let tick = 0;

@@ -49,6 +49,8 @@ export class ChannelWatcher {
       /** Threads that already have a task; Remy reads those itself. */
       isTracked: (channel: string, root: string) => boolean;
       onTrigger: (t: Trigger) => Promise<void>;
+      /** Write the state file; after a delivery, so a restart doesn't send its task_request again. */
+      save: () => void;
       log: (...a: unknown[]) => void;
     },
   ) {}
@@ -138,19 +140,20 @@ export class ChannelWatcher {
     await this.deliver(t);
   }
 
-  /** Start `t`'s task; it stays undelivered when that fails, until it's a day old. */
+  /** Start `t`'s task; it stays undelivered when that fails, for a day from when the watcher first saw it. */
   private async deliver(t: Trigger) {
     const { state, log } = this.opts;
     const where = `${t.kind} ${t.channel}/${t.message.ts}`;
     try {
       await this.opts.onTrigger(t);
     } catch (e: any) {
-      const stale = Date.now() / 1000 - Number(t.message.ts) > 24 * 3600;
+      const stale = Date.now() - (state.handled[`${t.channel}:${t.message.ts}`] ?? 0) > 24 * 3600_000;
       if (!stale) return log(`${where}: task not started, the next look retries it:`, e?.message ?? e);
       log(`${where}: task not started for a day, giving up:`, e?.message ?? e);
     }
     state.undelivered = state.undelivered?.filter((x) => x !== t);
     if (!state.undelivered?.length) delete state.undelivered;
+    this.opts.save();
   }
 
   private hasMyEmoji(m: SlackMessage) {
