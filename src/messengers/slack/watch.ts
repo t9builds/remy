@@ -6,6 +6,9 @@
  * Polling only: thread replies aren't in conversations.history, so each scan reads the latest top-level messages
  * and fetches replies only for threads whose latest_reply moved. Reactions on replies come from reactions.list.
  * The first scan of a channel only records where things stand, so nothing from before the start triggers.
+ *
+ * A trigger goes into `undelivered` before its task starts and leaves once the task_request is out, so the cursors
+ * moving past it never lose it: a look that times out, a failed start, or a daemon stopped mid-look retries it.
  */
 import { fromUser, type Slack, type SlackMessage } from "./client";
 
@@ -16,6 +19,8 @@ export type WatchState = {
   handled: Record<string, number>;
   /** reactions.list has been read once (its first read only records). */
   reactionsBaseline?: boolean;
+  /** Triggers whose task hasn't started yet (a Slack read timed out, say); each scan tries them again, for a day. */
+  undelivered?: Trigger[];
 };
 
 export type Trigger = {
@@ -50,6 +55,7 @@ export class ChannelWatcher {
 
   async scan() {
     const { state } = this.opts;
+    for (const t of [...(state.undelivered ?? [])]) await this.deliver(t);
     if (Date.now() - this.channelsAt > 10 * 60_000) {
       this.channels = await this.slack.memberChannels();
       this.channelsAt = Date.now();
@@ -114,8 +120,10 @@ export class ChannelWatcher {
 
   private async consider(ch: { id: string; name: string }, m: SlackMessage, root: string) {
     if (!fromUser(m, this.opts.me, this.opts.trustedApps)) return;
-    if (this.opts.isTracked(ch.id, root)) return;
-    if (m.text?.includes(`<@${this.opts.bot}`)) await this.fire(ch, m, root, "mention");
+    if (!m.text?.includes(`<@${this.opts.bot}`)) return;
+    if (this.opts.isTracked(ch.id, root))
+      return this.opts.log(`mention ${ch.id}/${m.ts} is in a thread Remy follows; its thread reader passes it on`);
+    await this.fire(ch, m, root, "mention");
   }
 
   private async fire(ch: { id: string; name: string }, message: SlackMessage, root: string, kind: Trigger["kind"]) {
@@ -123,7 +131,26 @@ export class ChannelWatcher {
     if (this.opts.state.handled[key]) return;
     this.opts.state.handled[key] = Date.now();
     if (kind === "reaction" && this.opts.isTracked(ch.id, root)) return; // that thread already has a task
-    await this.opts.onTrigger({ channel: ch.id, channelName: ch.name, message, root, kind });
+    const t: Trigger = { channel: ch.id, channelName: ch.name, message, root, kind };
+    // Saved before the task starts: the state file may be written (by the DM poll) while it does.
+    this.opts.state.undelivered = [...(this.opts.state.undelivered ?? []), t];
+    this.opts.log(`${kind} ${ch.id}/${message.ts} in thread ${root}: starting its task`);
+    await this.deliver(t);
+  }
+
+  /** Start `t`'s task; it stays undelivered when that fails, until it's a day old. */
+  private async deliver(t: Trigger) {
+    const { state, log } = this.opts;
+    const where = `${t.kind} ${t.channel}/${t.message.ts}`;
+    try {
+      await this.opts.onTrigger(t);
+    } catch (e: any) {
+      const stale = Date.now() / 1000 - Number(t.message.ts) > 24 * 3600;
+      if (!stale) return log(`${where}: task not started, the next look retries it:`, e?.message ?? e);
+      log(`${where}: task not started for a day, giving up:`, e?.message ?? e);
+    }
+    state.undelivered = state.undelivered?.filter((x) => x !== t);
+    if (!state.undelivered?.length) delete state.undelivered;
   }
 
   private hasMyEmoji(m: SlackMessage) {
