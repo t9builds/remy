@@ -17,10 +17,13 @@ test("remy factory check says how a PR that conflicts with its base is handled",
 
 // `remy report` runs as its own process, as an agent runs it: its own REMY_DIR and session, and a stand-in `gh` so
 // the PR's head isn't fetched from GitHub.
-test("remy report records the session that reported, so its verdict links to a transcript", async () => {
+test("remy report records the session that reported and what it ran on, so its verdict links to a transcript", async () => {
   const dir = mkdtempSync(join(tmpdir(), "remy-report-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
+  mkdirSync(join(dir, "home"));
+  const spawned = { task: "review", repo: "/r", startedAt: 1, role: "factory", model: "sonnet", effort: "max" };
+  writeFileSync(join(dir, "home", "spawned.json"), JSON.stringify({ basil: { id: "cc7d4336", ...spawned } }));
   writeFileSync(join(bin, "gh"), "#!/bin/sh\necho abc1234\n");
   chmodSync(join(bin, "gh"), 0o755);
   const pr = "https://github.com/o/r/pull/7";
@@ -47,6 +50,8 @@ test("remy report records the session that reported, so its verdict links to a t
     verdict: "pass",
     head: "abc1234",
     session: "cc7d4336-full",
+    model: "sonnet",
+    effort: "max",
   });
 });
 

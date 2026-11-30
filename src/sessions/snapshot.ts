@@ -20,6 +20,9 @@ export type SessionView = {
   spawned: boolean;
   /** Set for agents the factory started for a pipeline step (extensions/factory/); they report through `remy report`. */
   role?: string;
+  /** What a spawned agent runs on (`claude --model`, `--effort`). */
+  model?: string;
+  effort?: string;
   /** What the session is for: a spawned agent's task, else the first prompt of a session remy named. */
   about?: string;
   repo?: string;
@@ -61,6 +64,8 @@ export async function takeSnapshot(): Promise<Snapshot> {
         startedAt: a.startedAt,
         spawned: !!spawn,
         role: spawn?.role,
+        model: spawn?.model,
+        effort: spawn?.effort,
         about: aboutOf(spawn?.task) ?? nicknames[a.sessionId]?.about,
         repo: git.repo,
         branch,

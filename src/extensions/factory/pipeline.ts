@@ -10,7 +10,7 @@
  * Pure apart from `env`, so every path is tested with a fake world (pipeline.test.ts).
  */
 
-import type { Ci } from "../../sdk/extension";
+import type { Ci, SpawnResult } from "../../sdk/extension";
 import {
   type AgentStep,
   atLeast,
@@ -37,8 +37,10 @@ export type Report = {
   summary?: string;
   /** The PR's head when the agent reported: the commit its verdict covers. */
   head?: string;
-  /** The session that reported, so its transcript can be found (`remy trace`). */
+  /** The session that reported, so its transcript can be found (`remy trace`), and what it ran on. */
   session?: string;
+  model?: string;
+  effort?: string;
   kind?: "retry" | "start";
   /** For a start: the PR and where it runs, as `remy factory start` resolved them. */
   start?: Pick<Run, "number" | "title" | "repo" | "repoDir" | "branch" | "workspace">;
@@ -78,7 +80,8 @@ export type Run = {
   stepSince: number;
   /** When GitHub's answer on whether the PR merges cleanly turned UNKNOWN, while it still is (see `unknownWait`). */
   unknownSince?: number;
-  agent?: { name: string; id?: string; startedAt: number };
+  /** The agent at work on the run, and what it runs on (`claude --model`, `--effort`). */
+  agent?: { name: string; id?: string; startedAt: number } & Pick<SpawnResult, "model" | "effort">;
   /** Agents the run started before its current one, which may still work on the PR (one that timed out, say). */
   earlier?: { name: string; id?: string }[];
   reports: Report[];
@@ -139,7 +142,7 @@ export type Env = {
   deploy(sha: string, env: Environment, run: Run): Promise<{ ok: boolean; out: string }>;
   /** Whether another step agent may start now: fewer than the most at once, and no usage-limit back-off. */
   canStartAgent(): boolean;
-  spawn(run: Run, step: AgentStep, prompt: string): Promise<{ name: string; id?: string }>;
+  spawn(run: Run, step: AgentStep, prompt: string): Promise<Pick<SpawnResult, "name" | "id" | "model" | "effort">>;
   /** idle, busy or waiting; undefined once the session is gone. */
   agentStatus(agent: { name: string; id?: string }): Promise<string | undefined>;
   close(agent: { name: string; id?: string }): Promise<void>;

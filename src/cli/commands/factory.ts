@@ -14,6 +14,7 @@ import { isActive, type Run } from "../../extensions/factory/pipeline";
 import type { Config } from "../../sdk/config";
 import { type Factory, lowerLevel } from "../../sdk/factory";
 import { githubRepoOf } from "../../sessions/git";
+import { type Spawned, spawnedEntry } from "../../sessions/spawned";
 import { readJson } from "../../shared/json-file";
 import { PATHS } from "../../shared/paths";
 import { parse } from "../args";
@@ -153,13 +154,18 @@ export async function report(args: string[]) {
     !/^https:\/\/github\.com\/.+\/pull\/\d+$/.test(values.pr ?? "")
   )
     throw new Error(usage);
+  // What the reporting agent ran on, from its spawn record, so a verdict shows the model and effort behind it.
+  const session = process.env.CLAUDE_CODE_SESSION_ID;
+  const spawn = session ? spawnedEntry(readJson<Spawned>(PATHS.spawned, {}), "", session) : undefined;
   appendReport({
     pr: values.pr!,
     step,
     verdict: verdict as "pass" | "fail" | "fixed",
     summary: values.summary,
     head: await headOf(values.pr!),
-    session: process.env.CLAUDE_CODE_SESSION_ID,
+    session,
+    model: spawn?.model,
+    effort: spawn?.effort,
   });
   const note = disabledNote("nothing reads it until you turn it back on");
   say(note ? "Recorded." : "Recorded. Remy picks it up within a minute or so.", note);
