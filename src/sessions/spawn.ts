@@ -1,10 +1,12 @@
 /** Starting a background agent in a repo, in its own worktree by default, with a free nickname. */
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
-import { loadConfig } from "../config/config";
+import { configModels, loadConfig } from "../config/config";
 import { resolveRepo } from "../config/repos";
 import type { SpawnResult } from "../sdk/extension";
+import type { SessionModels } from "../sdk/factory";
 import { readJson, writeJson } from "../shared/json-file";
+import { modelArgs, sessionModel } from "../shared/models";
 import { PATHS } from "../shared/paths";
 import { listAgents } from "./agents";
 import { type Nicknames, pickNickname, takenNames } from "./nicknames";
@@ -72,6 +74,7 @@ export const turnReportArgs = (role: string | undefined) => (role ? [] : ["--app
  * `spawnTemplate` becomes when it isn't `task` itself (for a Slack task, the thread; `task` is the coordinator's brief).
  * `prompt`: the agent's whole prompt, sent as is instead of `task` through `spawnTemplate`; `task` then only describes it.
  * `role` and `pr`: an agent the factory starts for a pipeline step, and the PR it is for.
+ * `step` and `models`: what picks its model and effort (shared/models.ts); `models` are the repo's, over yours.
  */
 export async function spawnAgent(opts: {
   repo: string;
@@ -84,8 +87,11 @@ export async function spawnAgent(opts: {
   prompt?: string;
   role?: string;
   pr?: string;
+  step?: string;
+  models?: SessionModels;
 }): Promise<SpawnResult> {
   const config = loadConfig();
+  const { model, effort } = sessionModel(opts.step ?? "implement", opts.models, configModels(config));
   const cwd = resolveRepo(opts.repo, config.repoRoots);
   const live = (await listAgents()).map((a) => a.name);
   const taken = takenNames(live, readJson<Nicknames>(PATHS.nicknames, {}), readJson<Spawned>(PATHS.spawned, {}));
@@ -100,7 +106,7 @@ export async function spawnAgent(opts: {
   const worktree = opts.worktree ?? config.spawnWorktree;
   const cmd = ["claude", "--bg", "-n", name, "--permission-mode", opts.permissionMode ?? config.spawnPermissionMode];
   if (worktree) cmd.push("-w", label);
-  cmd.push(...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
+  cmd.push(...modelArgs({ model, effort }), ...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
 
   const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
   const out = (r.stdout.toString() + r.stderr.toString()).trim();
@@ -117,7 +123,9 @@ export async function spawnAgent(opts: {
     slack: opts.slack,
     role: opts.role,
     pr: opts.pr,
+    model,
+    effort,
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output: out };
+  return { name, label, id, cwd, worktree, output: out, model, effort };
 }

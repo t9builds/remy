@@ -195,6 +195,153 @@ import { readFileSync as readFileSync2, statSync, writeFileSync as writeFileSync
 import { homedir as homedir2 } from "os";
 import { join as join2, resolve as resolve2, sep } from "path";
 
+// src/sdk/factory.ts
+var exports_factory = {};
+__export(exports_factory, {
+  EFFORTS: () => EFFORTS,
+  FIXER: () => FIXER,
+  LEVELS: () => LEVELS,
+  RESOLVER: () => RESOLVER,
+  action: () => action,
+  agent: () => agent,
+  atLeast: () => atLeast,
+  defineFactory: () => defineFactory,
+  gate: () => gate,
+  levelOf: () => levelOf,
+  lowerLevel: () => lowerLevel,
+  modelErrors: () => modelErrors,
+  validate: () => validate,
+  wait: () => wait
+});
+var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
+var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
+var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
+var FIXER = "fix";
+var RESOLVER = "resolve";
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function sessionModelErrors(at, m) {
+  if (!isObject(m))
+    return [`${at}: an object like { model: "opus", effort: "high" }`];
+  const errors = Object.keys(m).filter((k) => k !== "model" && k !== "effort").map((k) => `${at}: unknown setting "${k}"; it takes model and effort`);
+  if (m.model !== undefined && !(typeof m.model === "string" && /^[^\s-]\S*$/.test(m.model)))
+    errors.push(`${at}.model is a model alias or name, like "opus" or "claude-opus-5-5"`);
+  if (m.effort !== undefined && !EFFORTS.includes(m.effort))
+    errors.push(`${at}.effort is one of ${EFFORTS.join(", ")}`);
+  return errors;
+}
+function modelErrors(key, models) {
+  if (models === undefined)
+    return [];
+  if (!isObject(models))
+    return [`${key}: an object of step name \u2192 { model, effort }`];
+  return Object.entries(models).flatMap(([step, m]) => sessionModelErrors(`${key}.${step}`, m));
+}
+function factoryModelErrors(f) {
+  if (!isObject(f.models))
+    return modelErrors("models", f.models);
+  const steps = new Set([...f.steps.flatMap((s) => s?.kind === "agent" ? [s.name] : []), FIXER, RESOLVER, "default"]);
+  const unknown = Object.keys(f.models).filter((k) => !steps.has(k)).map((k) => `models.${k}: no agent step "${k}"; a factory sets models for its agent steps, "${FIXER}", "${RESOLVER}" and "default"`);
+  return [...unknown, ...modelErrors("models", f.models)];
+}
+var defineFactory = (f) => f;
+var agent = (name, opts) => ({
+  kind: "agent",
+  name,
+  ...opts
+});
+var wait = (name, opts = {}) => ({
+  kind: "wait",
+  name,
+  ...opts
+});
+var gate = (name, opts = {}) => ({
+  kind: "gate",
+  name,
+  ...opts
+});
+var action = (name, opts = {}) => ({
+  kind: "action",
+  name,
+  ...opts
+});
+function levelOf(step) {
+  if (step.kind !== "action" || step.name === "notify")
+    return "verify";
+  if (step.name === "merge")
+    return "merge";
+  return step.env === "dev" ? "deploy-dev" : "deploy-prod";
+}
+function helperErrors(key, c, skill, what) {
+  if (c === undefined || c === false)
+    return [];
+  if (typeof c !== "object" || c === null)
+    return [`${key}: an object, or false to turn it off`];
+  const errors = [];
+  if (c.maxRounds !== undefined && !(Number.isInteger(c.maxRounds) && c.maxRounds >= 1))
+    errors.push(`${key}: maxRounds is a whole number of at least 1 (false turns ${what} off)`);
+  if (c.timeoutMinutes !== undefined && !(Number.isFinite(c.timeoutMinutes) && c.timeoutMinutes > 0))
+    errors.push(`${key}: timeoutMinutes is a number above 0`);
+  if (c.skill !== undefined && (typeof c.skill !== "string" || !c.skill.trim()))
+    errors.push(`${key}: skill is a skill name, like ${skill}`);
+  if (c.instructions !== undefined && typeof c.instructions !== "string")
+    errors.push(`${key}: instructions is text`);
+  return errors;
+}
+function validate(f) {
+  const errors = [];
+  if (!Array.isArray(f?.steps) || !f.steps.length)
+    return ["it has no steps"];
+  if (f.autonomy && !LEVELS.includes(f.autonomy))
+    errors.push(`autonomy "${f.autonomy}" isn't one of ${LEVELS.join(", ")}`);
+  errors.push(...helperErrors("fixer", f.fixer, "/remy:fix", "the fixer"));
+  errors.push(...helperErrors("conflicts", f.conflicts, "/remy:resolve", "resolving"));
+  errors.push(...factoryModelErrors(f));
+  const cx = f.conflicts;
+  if (cx && typeof cx === "object" && cx.strategy !== undefined && !["merge", "rebase"].includes(cx.strategy))
+    errors.push('conflicts: strategy is "merge" or "rebase"');
+  const names = new Set;
+  f.steps.forEach((s, i) => {
+    const at = `step ${i + 1} (${s?.kind} ${s?.name})`;
+    if (!["agent", "wait", "gate", "action"].includes(s?.kind)) {
+      errors.push(`${at}: unknown kind`);
+      return;
+    }
+    if (s.kind === "agent") {
+      if (!s.skill)
+        errors.push(`${at}: needs a skill`);
+      if (names.has(s.name))
+        errors.push(`${at}: another agent step is called "${s.name}"`);
+      if (s.name === FIXER && f.fixer !== false)
+        errors.push(`${at}: "${FIXER}" is the fixer's name`);
+      if (s.name === RESOLVER && f.conflicts !== false)
+        errors.push(`${at}: "${RESOLVER}" is the conflict resolver's name`);
+      if (s.onFail !== undefined && !["fix", "hold", "ask-human", "notify-author"].includes(s.onFail))
+        errors.push(`${at}: onFail is "fix", "hold", "ask-human" or "notify-author"`);
+      names.add(s.name);
+    }
+    if (s.kind === "wait" && !["ci", "deploy"].includes(s.name))
+      errors.push(`${at}: wait is "ci" or "deploy"`);
+    if (s.kind === "action" && !["merge", "deploy", "notify"].includes(s.name))
+      errors.push(`${at}: action is "merge", "deploy" or "notify"`);
+    if (s.kind === "wait" && s.name === "deploy" || s.kind === "action" && s.name === "deploy") {
+      if (!s.env)
+        errors.push(`${at}: needs env`);
+      else if (!f.environments?.[s.env])
+        errors.push(`${at}: no environment "${s.env}" in environments`);
+    }
+    if (s.kind === "action" && s.name === "deploy" && s.env && f.environments?.[s.env] && !f.environments[s.env].deploy)
+      errors.push(`${at}: environment "${s.env}" has no deploy command`);
+  });
+  for (const s of f.steps)
+    if (s.kind === "gate") {
+      for (const v of s.verdicts ?? [])
+        if (!names.has(v))
+          errors.push(`gate ${s.name}: no agent step "${v}"`);
+    }
+  return errors;
+}
+
 // src/shared/json-file.ts
 import { existsSync as existsSync2, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 
@@ -283,6 +430,12 @@ function compactPct(value) {
 function compactEnv(value, shell = process.env) {
   const pct = compactPct(value);
   return pct && !shell.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(pct) } : {};
+}
+function configModels(config) {
+  const errors = modelErrors("models", config.models);
+  if (errors.length)
+    throw new Error(`${PATHS.config}: ${errors.join("; ")}`);
+  return config.models;
 }
 function expandHome(p) {
   return resolve2(p.trim().replace(/^~(?=$|\/)/, homedir2()));
@@ -697,124 +850,6 @@ ${pr.url}`, {
 // src/extensions/factory/factory.ts
 import { existsSync as existsSync7, statSync as statSync5 } from "fs";
 import { join as join6 } from "path";
-
-// src/sdk/factory.ts
-var exports_factory = {};
-__export(exports_factory, {
-  FIXER: () => FIXER,
-  LEVELS: () => LEVELS,
-  RESOLVER: () => RESOLVER,
-  action: () => action,
-  agent: () => agent,
-  atLeast: () => atLeast,
-  defineFactory: () => defineFactory,
-  gate: () => gate,
-  levelOf: () => levelOf,
-  lowerLevel: () => lowerLevel,
-  validate: () => validate,
-  wait: () => wait
-});
-var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
-var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
-var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
-var FIXER = "fix";
-var RESOLVER = "resolve";
-var defineFactory = (f) => f;
-var agent = (name, opts) => ({
-  kind: "agent",
-  name,
-  ...opts
-});
-var wait = (name, opts = {}) => ({
-  kind: "wait",
-  name,
-  ...opts
-});
-var gate = (name, opts = {}) => ({
-  kind: "gate",
-  name,
-  ...opts
-});
-var action = (name, opts = {}) => ({
-  kind: "action",
-  name,
-  ...opts
-});
-function levelOf(step) {
-  if (step.kind !== "action" || step.name === "notify")
-    return "verify";
-  if (step.name === "merge")
-    return "merge";
-  return step.env === "dev" ? "deploy-dev" : "deploy-prod";
-}
-function helperErrors(key, c, skill, what) {
-  if (c === undefined || c === false)
-    return [];
-  if (typeof c !== "object" || c === null)
-    return [`${key}: an object, or false to turn it off`];
-  const errors = [];
-  if (c.maxRounds !== undefined && !(Number.isInteger(c.maxRounds) && c.maxRounds >= 1))
-    errors.push(`${key}: maxRounds is a whole number of at least 1 (false turns ${what} off)`);
-  if (c.timeoutMinutes !== undefined && !(Number.isFinite(c.timeoutMinutes) && c.timeoutMinutes > 0))
-    errors.push(`${key}: timeoutMinutes is a number above 0`);
-  if (c.skill !== undefined && (typeof c.skill !== "string" || !c.skill.trim()))
-    errors.push(`${key}: skill is a skill name, like ${skill}`);
-  if (c.instructions !== undefined && typeof c.instructions !== "string")
-    errors.push(`${key}: instructions is text`);
-  return errors;
-}
-function validate(f) {
-  const errors = [];
-  if (!Array.isArray(f?.steps) || !f.steps.length)
-    return ["it has no steps"];
-  if (f.autonomy && !LEVELS.includes(f.autonomy))
-    errors.push(`autonomy "${f.autonomy}" isn't one of ${LEVELS.join(", ")}`);
-  errors.push(...helperErrors("fixer", f.fixer, "/remy:fix", "the fixer"));
-  errors.push(...helperErrors("conflicts", f.conflicts, "/remy:resolve", "resolving"));
-  const cx = f.conflicts;
-  if (cx && typeof cx === "object" && cx.strategy !== undefined && !["merge", "rebase"].includes(cx.strategy))
-    errors.push('conflicts: strategy is "merge" or "rebase"');
-  const names = new Set;
-  f.steps.forEach((s, i) => {
-    const at = `step ${i + 1} (${s?.kind} ${s?.name})`;
-    if (!["agent", "wait", "gate", "action"].includes(s?.kind)) {
-      errors.push(`${at}: unknown kind`);
-      return;
-    }
-    if (s.kind === "agent") {
-      if (!s.skill)
-        errors.push(`${at}: needs a skill`);
-      if (names.has(s.name))
-        errors.push(`${at}: another agent step is called "${s.name}"`);
-      if (s.name === FIXER && f.fixer !== false)
-        errors.push(`${at}: "${FIXER}" is the fixer's name`);
-      if (s.name === RESOLVER && f.conflicts !== false)
-        errors.push(`${at}: "${RESOLVER}" is the conflict resolver's name`);
-      if (s.onFail !== undefined && !["fix", "hold", "ask-human", "notify-author"].includes(s.onFail))
-        errors.push(`${at}: onFail is "fix", "hold", "ask-human" or "notify-author"`);
-      names.add(s.name);
-    }
-    if (s.kind === "wait" && !["ci", "deploy"].includes(s.name))
-      errors.push(`${at}: wait is "ci" or "deploy"`);
-    if (s.kind === "action" && !["merge", "deploy", "notify"].includes(s.name))
-      errors.push(`${at}: action is "merge", "deploy" or "notify"`);
-    if (s.kind === "wait" && s.name === "deploy" || s.kind === "action" && s.name === "deploy") {
-      if (!s.env)
-        errors.push(`${at}: needs env`);
-      else if (!f.environments?.[s.env])
-        errors.push(`${at}: no environment "${s.env}" in environments`);
-    }
-    if (s.kind === "action" && s.name === "deploy" && s.env && f.environments?.[s.env] && !f.environments[s.env].deploy)
-      errors.push(`${at}: environment "${s.env}" has no deploy command`);
-  });
-  for (const s of f.steps)
-    if (s.kind === "gate") {
-      for (const v of s.verdicts ?? [])
-        if (!names.has(v))
-          errors.push(`gate ${s.name}: no agent step "${v}"`);
-    }
-  return errors;
-}
 
 // src/extensions/factory/auto-pickup.ts
 var HOUR = 3600000;
@@ -1922,9 +1957,11 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
           prompt,
           role: "factory",
           pr: run.pr,
-          worktree: true
+          worktree: true,
+          step: step.name,
+          models: loaded.get(run.repoDir)?.factory?.models
         });
-        return { name: r.name, id: r.id };
+        return { name: r.name, id: r.id, model: r.model, effort: r.effort };
       } catch (e) {
         if (spawnHitUsageLimit(String(e?.message)))
           backoffUntil = Date.now() + BACKOFF_MS;
@@ -4641,6 +4678,8 @@ async function takeSnapshot() {
       startedAt: a.startedAt,
       spawned: !!spawn,
       role: spawn?.role,
+      model: spawn?.model,
+      effort: spawn?.effort,
       about: aboutOf(spawn?.task) ?? nicknames[a.sessionId]?.about,
       repo: git.repo,
       branch,
@@ -4737,6 +4776,33 @@ function formatMerged(spawned) {
 // src/sessions/spawn.ts
 import { existsSync as existsSync9 } from "fs";
 import { basename as basename2, join as join9 } from "path";
+
+// src/shared/models.ts
+var JUDGMENT = { model: "opus", effort: "high" };
+var CHECKS = { model: "opus", effort: "medium" };
+var CHORE = { model: "sonnet", effort: "medium" };
+var DEFAULT_MODELS = {
+  implement: JUDGMENT,
+  fix: JUDGMENT,
+  review: JUDGMENT,
+  verify: CHECKS,
+  "verify-local": CHECKS,
+  "verify-dev": CHECKS,
+  resolve: CHORE,
+  coordinator: CHORE,
+  default: JUDGMENT
+};
+function sessionModel(step, ...layers) {
+  const order = [...layers, DEFAULT_MODELS].flatMap((l) => [l?.[step], l?.default]);
+  const pick = (k) => order.find((m) => m?.[k] !== undefined)?.[k];
+  return { model: pick("model"), effort: pick("effort") };
+}
+function modelArgs(m, own = []) {
+  const has = (flag) => own.some((a) => a === flag || a.startsWith(`${flag}=`));
+  return [...has("--model") ? [] : ["--model", m.model], ...has("--effort") ? [] : ["--effort", m.effort]];
+}
+
+// src/sessions/spawn.ts
 var SESSION_ENV = new Set([
   "REMY_ROLE",
   "CLAUDECODE",
@@ -4763,6 +4829,7 @@ Decide what you can decide yourself and carry on; don't stop to ask what isn't t
 var turnReportArgs = (role) => role ? [] : ["--append-system-prompt", TURN_REPORT];
 async function spawnAgent(opts) {
   const config = loadConfig();
+  const { model, effort } = sessionModel(opts.step ?? "implement", opts.models, configModels(config));
   const cwd = resolveRepo(opts.repo, config.repoRoots);
   const live = (await listAgents()).map((a) => a.name);
   const taken = takenNames(live, readJson(PATHS.nicknames, {}), readJson(PATHS.spawned, {}));
@@ -4778,7 +4845,7 @@ async function spawnAgent(opts) {
   const cmd = ["claude", "--bg", "-n", name, "--permission-mode", opts.permissionMode ?? config.spawnPermissionMode];
   if (worktree)
     cmd.push("-w", label);
-  cmd.push(...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
+  cmd.push(...modelArgs({ model, effort }), ...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
   const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
   const out = (r.stdout.toString() + r.stderr.toString()).trim();
   if (r.exitCode !== 0)
@@ -4793,10 +4860,12 @@ async function spawnAgent(opts) {
     startedAt: Date.now(),
     slack: opts.slack,
     role: opts.role,
-    pr: opts.pr
+    pr: opts.pr,
+    model,
+    effort
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output: out };
+  return { name, label, id, cwd, worktree, output: out, model, effort };
 }
 
 // src/sessions/waiting-list.ts
@@ -4889,7 +4958,7 @@ ${lines.join(`
 var plugin_default = {
   name: "remy",
   displayName: "Remy",
-  version: "0.15.0",
+  version: "0.16.0",
   description: "A coordinator session that tracks all your Claude Code sessions and their PRs and talks to you through Slack or Telegram.",
   author: { name: "Tomas Svatek" },
   repository: "https://github.com/t9builds/remy",
@@ -5926,13 +5995,17 @@ async function report(args) {
   const usage = `usage: ${import_picocolors.default.cyan("remy report <step> pass|fail|fixed --pr <pr-url> --summary <one line>")}`;
   if (!step || !["pass", "fail", "fixed"].includes(verdict ?? "") || !values.summary || !/^https:\/\/github\.com\/.+\/pull\/\d+$/.test(values.pr ?? ""))
     throw new Error(usage);
+  const session = process.env.CLAUDE_CODE_SESSION_ID;
+  const spawn = session ? spawnedEntry(readJson(PATHS.spawned, {}), "", session) : undefined;
   appendReport({
     pr: values.pr,
     step,
     verdict,
     summary: values.summary,
     head: await headOf(values.pr),
-    session: process.env.CLAUDE_CODE_SESSION_ID
+    session,
+    model: spawn?.model,
+    effort: spawn?.effort
   });
   const note = disabledNote("nothing reads it until you turn it back on");
   say(note ? "Recorded." : "Recorded. Remy picks it up within a minute or so.", note);
@@ -6230,6 +6303,7 @@ async function doctor() {
 async function start3(extra) {
   const { rows } = await doctor();
   const c = loadConfig();
+  const model = sessionModel("coordinator", configModels(c));
   const problems = blocking(rows);
   const offApps = new Set(problems.filter((r) => r.workspace).map((r) => `${r.workspace}/${r.messenger}`));
   const liveApps = (w) => messengersOf(w).filter((k) => !offApps.has(`${w.name}/${k}`));
@@ -6270,6 +6344,7 @@ ${errorLine(`fix the ${import_picocolors.default.red("\u2717")} items first (${i
     "server:remy",
     "--append-system-prompt-file",
     join12(PLUGIN_ROOT, "coordinator.md"),
+    ...modelArgs(model, extra),
     ...extra,
     "Coordinator started. Run `remy status`, then post a short hello to each working workspace with how many of its sessions are running and which need attention."
   ];
