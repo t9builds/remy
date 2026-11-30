@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SlackMessage } from "./client";
+import { SlackError, type SlackMessage } from "./client";
 import { ChannelWatcher, type Trigger, type WatchState } from "./watch";
 
 const ME = "UME";
@@ -36,8 +36,12 @@ function fakeSlack() {
   };
 }
 
-function watcher(slack: ReturnType<typeof fakeSlack>, tracked = new Set<string>(), trustedApps?: string[]) {
-  const state: WatchState = { channels: {}, handled: {} };
+function watcher(
+  slack: ReturnType<typeof fakeSlack>,
+  tracked = new Set<string>(),
+  trustedApps?: string[],
+  state: WatchState = { channels: {}, handled: {} },
+) {
   const fired: Trigger[] = [];
   const w = new ChannelWatcher(slack.api as any, {
     me: ME,
@@ -47,6 +51,7 @@ function watcher(slack: ReturnType<typeof fakeSlack>, tracked = new Set<string>(
     state,
     isTracked: (_c, root) => tracked.has(root),
     onTrigger: async (t) => void fired.push(t),
+    save: () => {},
     log: () => {},
   });
   return { w, fired, state };
@@ -180,4 +185,119 @@ test("without reactions.list the watcher keeps working", async () => {
   s.say(ME, `<@${BOT}> add a dark mode toggle`);
   await w.scan();
   expect(fired.length).toBe(1);
+});
+
+/** A mention, then a task that won't start: `start` stands in for the bridge's startTask. */
+async function mentionWithFailingStart(start: (t: Trigger) => Promise<void>) {
+  const s = fakeSlack();
+  const { w, fired, state } = watcher(s);
+  await w.scan();
+  const bug = s.say("UALEX", "orders page is slow");
+  const ask = s.reply(bug, ME, `<@${BOT}> take a look`);
+  const deliver = (w as any).opts.onTrigger;
+  (w as any).opts.onTrigger = start;
+  return { s, w, fired, state, ask, restore: () => ((w as any).opts.onTrigger = deliver) };
+}
+
+test("a look that times out after seeing a mention doesn't lose it: the next look starts its task", async () => {
+  const { w, fired, ask, restore } = await mentionWithFailingStart(async () => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  });
+  await w.scan();
+  restore();
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+  await w.scan();
+  expect(fired.length).toBe(1);
+});
+
+test("a mention whose task_request isn't delivered is retried until it is", async () => {
+  let attempts = 0;
+  const { w, fired, ask, restore } = await mentionWithFailingStart(async () => {
+    attempts++;
+    throw new SlackError("conversations.replies", "internal_error");
+  });
+  await w.scan();
+  await w.scan();
+  expect(attempts).toBe(2);
+  restore();
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+});
+
+test("state saved while a task is still starting holds the mention, so a restart still delivers it", async () => {
+  let saved = "";
+  const { s, w, ask, state } = await mentionWithFailingStart(async () => {
+    saved = JSON.stringify(state); // another loop saves the state file mid-look; then the daemon stops
+    throw new Error("stopped");
+  });
+  await w.scan();
+  const after = watcher(s, new Set(), undefined, JSON.parse(saved));
+  await after.w.scan();
+  expect(after.fired.map((t) => t.message.ts)).toEqual([ask.ts]);
+});
+
+/** A watcher whose state holds an undelivered mention of a years-old message, first seen `seenAgo` ms ago. */
+async function retryOld(seenAgo: number) {
+  const logs: string[] = [];
+  const old: Trigger = {
+    channel: "C1",
+    channelName: "bugs",
+    root: "1.000100",
+    kind: "mention",
+    message: { ts: "1.000100", user: ME, text: `<@${BOT}> hi` },
+  };
+  const state: WatchState = { channels: {}, handled: { "C1:1.000100": Date.now() - seenAgo }, undelivered: [old] };
+  const w = new ChannelWatcher(fakeSlack().api as any, {
+    me: ME,
+    bot: BOT,
+    emoji: "mouse",
+    state,
+    isTracked: () => false,
+    onTrigger: async () => {
+      throw new Error("thread_not_found");
+    },
+    save: () => {},
+    log: (...a) => void logs.push(a.join(" ")),
+  });
+  await w.scan();
+  return { state, logs };
+}
+
+test("an undelivered trigger is given up a day after the watcher saw it, with a log line", async () => {
+  const { state, logs } = await retryOld(25 * 3600_000);
+  expect(state.undelivered).toBeUndefined();
+  expect(logs.some((l) => l.includes("C1/1.000100") && l.includes("giving up"))).toBe(true);
+});
+
+test("a trigger on an old message still gets its retries: the day counts from when the watcher saw it", async () => {
+  const { state } = await retryOld(60_000);
+  expect(state.undelivered?.length).toBe(1);
+});
+
+test("the state is saved once a task_request is out, so a restart doesn't send it again", async () => {
+  const s = fakeSlack();
+  const state: WatchState = { channels: {}, handled: {} };
+  let saved = "";
+  const w = new ChannelWatcher(s.api as any, {
+    me: ME,
+    bot: BOT,
+    emoji: "mouse",
+    state,
+    isTracked: () => false,
+    onTrigger: async () => {},
+    save: () => void (saved = JSON.stringify(state)),
+    log: () => {},
+  });
+  await w.scan();
+  s.say(ME, `<@${BOT}> add a dark mode toggle`);
+  s.api.recent = async () => {
+    const msgs = s.top.slice(-100);
+    s.api.recent = async () => {
+      throw new Error("The operation timed out."); // the look after the delivery stalls, then the daemon stops
+    };
+    return msgs;
+  };
+  await w.scan().catch(() => {});
+  expect(JSON.parse(saved).undelivered).toBeUndefined();
 });

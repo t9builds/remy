@@ -109,7 +109,8 @@ export class SlackBridge implements Messenger {
         expectReply: !!opts.expect_reply || !!prev?.expectReply,
         answered: opts.expect_reply ? false : prev?.answered,
         postedAt: Date.now(),
-        lastSeen: prev?.lastSeen ?? ts,
+        // A channel thread is read from where the watcher left off: it stops reading a thread Remy follows.
+        lastSeen: prev?.lastSeen ?? (channel ? this.state.watch?.channels[channel]?.threads[root] : undefined) ?? ts,
       };
       // DM threads matter for a day; a task's channel thread for as long as its agent might run.
       const now = Date.now();
@@ -279,6 +280,7 @@ export class SlackBridge implements Messenger {
       state: this.state.watch,
       isTracked: (channel, root) => this.state.threads[root]?.channel === channel,
       onTrigger: (t) => this.startTask(t),
+      save: () => this.save(),
       log: (...a) => this.log(...a),
     });
     let tick = 0;

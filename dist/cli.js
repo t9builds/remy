@@ -3148,6 +3148,8 @@ class ChannelWatcher {
   }
   async scan() {
     const { state } = this.opts;
+    for (const t of [...state.undelivered ?? []])
+      await this.deliver(t);
     if (Date.now() - this.channelsAt > 10 * 60000) {
       this.channels = await this.slack.memberChannels();
       this.channelsAt = Date.now();
@@ -3217,10 +3219,11 @@ class ChannelWatcher {
   async consider(ch, m, root) {
     if (!fromUser(m, this.opts.me, this.opts.trustedApps))
       return;
-    if (this.opts.isTracked(ch.id, root))
+    if (!m.text?.includes(`<@${this.opts.bot}`))
       return;
-    if (m.text?.includes(`<@${this.opts.bot}`))
-      await this.fire(ch, m, root, "mention");
+    if (this.opts.isTracked(ch.id, root))
+      return this.opts.log(`mention ${ch.id}/${m.ts} is in a thread Remy follows; its thread reader passes it on`);
+    await this.fire(ch, m, root, "mention");
   }
   async fire(ch, message, root, kind) {
     const key = `${ch.id}:${message.ts}`;
@@ -3229,7 +3232,26 @@ class ChannelWatcher {
     this.opts.state.handled[key] = Date.now();
     if (kind === "reaction" && this.opts.isTracked(ch.id, root))
       return;
-    await this.opts.onTrigger({ channel: ch.id, channelName: ch.name, message, root, kind });
+    const t = { channel: ch.id, channelName: ch.name, message, root, kind };
+    this.opts.state.undelivered = [...this.opts.state.undelivered ?? [], t];
+    this.opts.log(`${kind} ${ch.id}/${message.ts} in thread ${root}: starting its task`);
+    await this.deliver(t);
+  }
+  async deliver(t) {
+    const { state, log } = this.opts;
+    const where = `${t.kind} ${t.channel}/${t.message.ts}`;
+    try {
+      await this.opts.onTrigger(t);
+    } catch (e) {
+      const stale = Date.now() - (state.handled[`${t.channel}:${t.message.ts}`] ?? 0) > 24 * 3600000;
+      if (!stale)
+        return log(`${where}: task not started, the next look retries it:`, e?.message ?? e);
+      log(`${where}: task not started for a day, giving up:`, e?.message ?? e);
+    }
+    state.undelivered = state.undelivered?.filter((x) => x !== t);
+    if (!state.undelivered?.length)
+      delete state.undelivered;
+    this.opts.save();
   }
   hasMyEmoji(m) {
     return !!m.reactions?.some((r) => r.name === this.opts.emoji && r.users?.includes(this.opts.me));
@@ -3296,7 +3318,7 @@ class SlackBridge {
         expectReply: !!opts.expect_reply || !!prev?.expectReply,
         answered: opts.expect_reply ? false : prev?.answered,
         postedAt: Date.now(),
-        lastSeen: prev?.lastSeen ?? ts
+        lastSeen: prev?.lastSeen ?? (channel ? this.state.watch?.channels[channel]?.threads[root] : undefined) ?? ts
       };
       const now = Date.now();
       for (const [k, t] of Object.entries(this.state.threads))
@@ -3439,6 +3461,7 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
       state: this.state.watch,
       isTracked: (channel, root) => this.state.threads[root]?.channel === channel,
       onTrigger: (t) => this.startTask(t),
+      save: () => this.save(),
       log: (...a) => this.log(...a)
     });
     let tick = 0;
