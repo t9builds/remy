@@ -175,6 +175,23 @@ var require_src = __commonJS(function(exports, module) {
   module.exports = { cursor, scroll, erase, beep };
 });
 
+// src/sdk/factory.ts
+var exports_factory = {};
+__export(exports_factory, {
+  FIXER: () => FIXER,
+  LEVELS: () => LEVELS,
+  RESOLVER: () => RESOLVER,
+  action: () => action,
+  agent: () => agent,
+  atLeast: () => atLeast,
+  defineFactory: () => defineFactory,
+  gate: () => gate,
+  levelOf: () => levelOf,
+  lowerLevel: () => lowerLevel,
+  validate: () => validate,
+  wait: () => wait
+});
+
 // src/cli/args.ts
 import { parseArgs } from "util";
 function parse(args, options) {
@@ -699,21 +716,6 @@ import { existsSync as existsSync7, statSync as statSync5 } from "fs";
 import { join as join6 } from "path";
 
 // src/sdk/factory.ts
-var exports_factory = {};
-__export(exports_factory, {
-  FIXER: () => FIXER,
-  LEVELS: () => LEVELS,
-  RESOLVER: () => RESOLVER,
-  action: () => action,
-  agent: () => agent,
-  atLeast: () => atLeast,
-  defineFactory: () => defineFactory,
-  gate: () => gate,
-  levelOf: () => levelOf,
-  lowerLevel: () => lowerLevel,
-  validate: () => validate,
-  wait: () => wait
-});
 var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
 var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
 var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
@@ -1454,16 +1456,8 @@ async function stepOnce(run, f, autonomy, env) {
   const now = env.now();
   if (run.stage === "done")
     return false;
-  if (run.stage === "held") {
-    const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
-    if (retry && retry.at > run.since) {
-      run.urgent = false;
-      run.fixes = 0;
-      run.resolves = 0;
-      return next(run, now, run.step);
-    }
-    return mergedByHand(run, f, env);
-  }
+  if (run.stage === "held")
+    return held(run, f, env, now);
   if (run.stage === "asking") {
     if (await mergedByHand(run, f, env))
       return true;
@@ -1516,6 +1510,35 @@ async function stepOnce(run, f, autonomy, env) {
     return gateStep(run, step, f, env);
   return actionStep(run, step, f, env);
 }
+async function held(run, f, env, now) {
+  const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
+  if (retry && retry.at > run.since) {
+    run.urgent = false;
+    run.fixes = 0;
+    run.resolves = 0;
+    return next(run, now, run.step);
+  }
+  if (await mergedByHand(run, f, env))
+    return true;
+  if (!await lateVerdict(run, f, env))
+    return false;
+  enter(run, "agent", now);
+  return true;
+}
+async function lateVerdict(run, f, env) {
+  const step = f.steps[run.step];
+  const agent = run.agent;
+  if (step?.kind !== "agent" || !agent)
+    return false;
+  const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
+  const report = silent ? agentReport(run, step, agent, env) : undefined;
+  if (!report)
+    return false;
+  if (!report.head || report.head === run.head)
+    return true;
+  return (await env.pr(run.pr))?.head === report.head;
+}
+var agentReport = (run, step, agent, env) => env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
 async function awaitingFix(run, f, env) {
   const now = env.now();
   const d = await env.pr(run.pr);
@@ -1557,7 +1580,7 @@ ${run.pr}`;
 async function reportOf(run, step, env) {
   const now = env.now();
   const agent = run.agent;
-  const report = env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
+  const report = agentReport(run, step, agent, env);
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;

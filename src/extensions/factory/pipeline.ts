@@ -457,21 +457,12 @@ export async function advance(run: Run, f: Factory, autonomy: Level, env: Env): 
 }
 
 /** One move. True when the run went on to another step and may move again right away. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 37); don't add to it
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 34); don't add to it
 async function stepOnce(run: Run, f: Factory, autonomy: Level, env: Env): Promise<boolean> {
   const now = env.now();
   if (run.stage === "done") return false;
 
-  if (run.stage === "held") {
-    const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
-    if (retry && retry.at > run.since) {
-      run.urgent = false;
-      run.fixes = 0;
-      run.resolves = 0;
-      return next(run, now, run.step);
-    }
-    return mergedByHand(run, f, env);
-  }
+  if (run.stage === "held") return held(run, f, env, now);
 
   if (run.stage === "asking") {
     if (await mergedByHand(run, f, env)) return true;
@@ -523,6 +514,42 @@ async function stepOnce(run: Run, f: Factory, autonomy: Level, env: Env): Promis
   if (step.kind === "gate") return gateStep(run, step, f, env);
   return actionStep(run, step, f, env);
 }
+
+/** A held run waits for the user's retry, a merge by hand, or the late report of the agent it stopped waiting for. */
+async function held(run: Run, f: Factory, env: Env, now: number): Promise<boolean> {
+  const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
+  if (retry && retry.at > run.since) {
+    run.urgent = false;
+    run.fixes = 0;
+    run.resolves = 0;
+    return next(run, now, run.step);
+  }
+  if (await mergedByHand(run, f, env)) return true;
+  if (!(await lateVerdict(run, f, env))) return false;
+  // Back on the step with the same agent: `reportOf` takes the report as if it had come in time.
+  enter(run, "agent", now);
+  return true;
+}
+
+/**
+ * Whether the run is held because its agent hadn't reported (`reportOf`) and that agent's verdict has landed since.
+ * The verdict must cover the commit the run checks or the PR's head now (a `fixed` names the commit it pushed); one
+ * for any other commit is stale, and the run stays held for the user.
+ */
+async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
+  const step = f.steps[run.step];
+  const agent = run.agent;
+  if (step?.kind !== "agent" || !agent) return false;
+  const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
+  const report = silent ? agentReport(run, step, agent, env) : undefined;
+  if (!report) return false;
+  if (!report.head || report.head === run.head) return true;
+  return (await env.pr(run.pr))?.head === report.head;
+}
+
+/** The newest verdict `agent` reported on `step` of this run. */
+const agentReport = (run: Run, step: AgentStep, agent: NonNullable<Run["agent"]>, env: Env) =>
+  env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
 
 /**
  * After an agent said it pushed fixes: wait for the new head and its CI. Undefined once it is green and the run is back
@@ -583,9 +610,7 @@ function verdictText(run: Pick<Run, "number" | "title" | "pr">, step: string, r:
 async function reportOf(run: Run, step: AgentStep, env: Env): Promise<Report | undefined> {
   const now = env.now();
   const agent = run.agent!;
-  const report = env
-    .reports()
-    .findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
+  const report = agentReport(run, step, agent, env);
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;
