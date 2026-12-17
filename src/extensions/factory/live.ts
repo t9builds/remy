@@ -30,7 +30,7 @@ export async function prDetail(url: string): Promise<PrDetail | undefined> {
     "view",
     url,
     "--json",
-    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,mergeable,mergeStateStatus",
+    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,baseRefOid,mergeable,mergeStateStatus",
   ]);
   if (!r.ok) return undefined;
   const j = JSON.parse(r.out);
@@ -48,6 +48,7 @@ export async function prDetail(url: string): Promise<PrDetail | undefined> {
     allFiles: files.length >= (j.changedFiles ?? 0),
     mergeSha: j.mergeCommit?.oid,
     base: j.baseRefName,
+    baseHead: j.baseRefOid,
     mergeable: j.mergeable,
     mergeState: j.mergeStateStatus,
   };

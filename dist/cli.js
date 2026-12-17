@@ -175,6 +175,23 @@ var require_src = __commonJS(function(exports, module) {
   module.exports = { cursor, scroll, erase, beep };
 });
 
+// src/sdk/factory.ts
+var exports_factory = {};
+__export(exports_factory, {
+  FIXER: () => FIXER,
+  LEVELS: () => LEVELS,
+  RESOLVER: () => RESOLVER,
+  action: () => action,
+  agent: () => agent,
+  atLeast: () => atLeast,
+  defineFactory: () => defineFactory,
+  gate: () => gate,
+  levelOf: () => levelOf,
+  lowerLevel: () => lowerLevel,
+  validate: () => validate,
+  wait: () => wait
+});
+
 // src/cli/args.ts
 import { parseArgs } from "util";
 function parse(args, options) {
@@ -699,21 +716,6 @@ import { existsSync as existsSync7, statSync as statSync5 } from "fs";
 import { join as join6 } from "path";
 
 // src/sdk/factory.ts
-var exports_factory = {};
-__export(exports_factory, {
-  FIXER: () => FIXER,
-  LEVELS: () => LEVELS,
-  RESOLVER: () => RESOLVER,
-  action: () => action,
-  agent: () => agent,
-  atLeast: () => atLeast,
-  defineFactory: () => defineFactory,
-  gate: () => gate,
-  levelOf: () => levelOf,
-  lowerLevel: () => lowerLevel,
-  validate: () => validate,
-  wait: () => wait
-});
 var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
 var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
 var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
@@ -1038,7 +1040,7 @@ async function prDetail(url) {
     "view",
     url,
     "--json",
-    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,mergeable,mergeStateStatus"
+    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,baseRefOid,mergeable,mergeStateStatus"
   ]);
   if (!r.ok)
     return;
@@ -1057,6 +1059,7 @@ async function prDetail(url) {
     allFiles: files.length >= (j.changedFiles ?? 0),
     mergeSha: j.mergeCommit?.oid,
     base: j.baseRefName,
+    baseHead: j.baseRefOid,
     mergeable: j.mergeable,
     mergeState: j.mergeStateStatus
   };
@@ -1258,15 +1261,20 @@ function unknownWait(run, d, now) {
   return true;
 }
 var resync = (run) => `If the push is rejected because the branch moved, never force it. Right after you check out, note the head (\`git rev-parse HEAD\`). Then \`git fetch origin ${run.branch}\`, replay your own commits onto it (\`git rebase --onto origin/${run.branch} <the head you noted> HEAD\`; if your commits include a merge commit, don't rebase, since that drops the merge: merge the moved branch in with \`git merge origin/${run.branch}\` and resolve by intent), run the checks again on the result, and push again. After three rejected tries, stop and report \`fail\`, saying the branch keeps moving.`;
+function roundsOf(run, step) {
+  if (step.repeat !== "until-clean")
+    return "";
+  const most = step.maxRounds ?? 3;
+  return run.round > most ? `, the final check after ${most} rounds of fixes. This last round checks the fixes the earlier rounds pushed: if you still fix something, report \`fixed\` as usual, but a person decides instead of another round` : `, round ${run.round} of at most ${most}`;
+}
 function agentPrompt(run, step, f) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
   const afterMerge = !!run.mergeSha;
-  const rounds = step.repeat === "until-clean" ? `, round ${run.round} of at most ${step.maxRounds ?? 3}` : "";
   return [
     `${step.skill}${step.instructions ? ` ${step.instructions}` : ""}`,
     "",
-    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${rounds}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
+    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${roundsOf(run, step)}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
     ...run.about ? [`What it is for: ${run.about}`] : [],
     ...step.env ? [
       `It is deployed to ${step.env}${env?.url ? ` (${env.url})` : ""}${run.mergeSha ? ` as ${run.mergeSha}` : ""}: check it there.`
@@ -1396,10 +1404,11 @@ var ciFails = (run, f, env, d, what = "CI fails") => fixable(run, f) ? fix(run, 
 var resolvable = (run, f) => f.conflicts !== false && !run.mergeSha;
 function conflicted(run, f, env, d) {
   run.base = d.base ?? run.base;
-  if (mergeability(d) !== "conflict" || !resolvable(run, f))
+  if (mergeability(d) !== "conflict" || !resolvable(run, f) || run.upToDate === tips(d))
     return;
   return resolve4(run, f, env);
 }
+var tips = (d) => `${d.head}..${d.baseHead ?? ""}`;
 async function beforeAgent(run, f, env) {
   const d = await env.pr(run.pr);
   if (!d)
@@ -1613,6 +1622,9 @@ async function resolving(run, f, env) {
   if (report.verdict === "fail")
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` need your call: ${report.summary ?? ""}`);
   if (report.verdict === "pass") {
+    const d = await env.pr(run.pr);
+    if (d?.head === run.head)
+      run.upToDate = tips(d);
     enter(run, "running", now);
     return true;
   }
@@ -1680,8 +1692,9 @@ async function agentStep(run, step, f, env) {
   if (report.verdict === "fixed") {
     if (step.repeat !== "until-clean")
       return next(run, now);
-    if (run.round >= (step.maxRounds ?? 3))
-      return hold(run, now, `${step.name} still fixing after ${run.round} rounds: ${summary}`);
+    const most = step.maxRounds ?? 3;
+    if (run.round > most)
+      return hold(run, now, `${step.name} still fixing after ${most} rounds and a final check: ${summary}`);
     run.round++;
     enter(run, "awaiting-fix", now);
     return false;

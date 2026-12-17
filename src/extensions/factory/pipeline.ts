@@ -92,6 +92,8 @@ export type Run = {
   fixes?: number;
   /** Conflict resolutions this run has used, out of the resolver's `maxRounds`. */
   resolves?: number;
+  /** The PR's head and base tip (`tips`) a resolver found nothing to resolve on: GitHub's conflict flag there is stale. */
+  upToDate?: string;
   mergeSha?: string;
   mergeRequestedAt?: number;
 };
@@ -112,6 +114,8 @@ export type PrDetail = {
   mergeSha?: string;
   /** The branch it merges into: the trunk, or the branch of the PR below it in a stack. */
   base?: string;
+  /** The commit at the tip of the base branch. */
+  baseHead?: string;
   /** GitHub's `mergeable`: MERGEABLE, CONFLICTING, or UNKNOWN while GitHub still works it out. */
   mergeable?: string;
   /** GitHub's `mergeStateStatus`, e.g. CLEAN, BLOCKED, BEHIND, DIRTY (it conflicts) or UNKNOWN. */
@@ -213,15 +217,23 @@ function unknownWait(run: Run, d: PrDetail, now: number): boolean {
 const resync = (run: Run) =>
   `If the push is rejected because the branch moved, never force it. Right after you check out, note the head (\`git rev-parse HEAD\`). Then \`git fetch origin ${run.branch}\`, replay your own commits onto it (\`git rebase --onto origin/${run.branch} <the head you noted> HEAD\`; if your commits include a merge commit, don't rebase, since that drops the merge: merge the moved branch in with \`git merge origin/${run.branch}\` and resolve by intent), run the checks again on the result, and push again. After three rejected tries, stop and report \`fail\`, saying the branch keeps moving.`;
 
+/** Where an `until-clean` step is in its rounds: `maxRounds` that may fix, then a final check of the last fixes (ADR-0020). */
+function roundsOf(run: Run, step: AgentStep) {
+  if (step.repeat !== "until-clean") return "";
+  const most = step.maxRounds ?? 3;
+  return run.round > most
+    ? `, the final check after ${most} rounds of fixes. This last round checks the fixes the earlier rounds pushed: if you still fix something, report \`fixed\` as usual, but a person decides instead of another round`
+    : `, round ${run.round} of at most ${most}`;
+}
+
 function agentPrompt(run: Run, step: AgentStep, f: Factory) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
   const afterMerge = !!run.mergeSha;
-  const rounds = step.repeat === "until-clean" ? `, round ${run.round} of at most ${step.maxRounds ?? 3}` : "";
   return [
     `${step.skill}${step.instructions ? ` ${step.instructions}` : ""}`,
     "",
-    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${rounds}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
+    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${roundsOf(run, step)}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
     ...(run.about ? [`What it is for: ${run.about}`] : []),
     ...(step.env
       ? [
@@ -388,9 +400,12 @@ const resolvable = (run: Run, f: Factory) => f.conflicts !== false && !run.merge
  */
 function conflicted(run: Run, f: Factory, env: Env, d: PrDetail): Promise<boolean> | undefined {
   run.base = d.base ?? run.base;
-  if (mergeability(d) !== "conflict" || !resolvable(run, f)) return undefined;
+  if (mergeability(d) !== "conflict" || !resolvable(run, f) || run.upToDate === tips(d)) return undefined;
   return resolve(run, f, env);
 }
+
+/** The PR's head and its base's tip: a resolver's `pass` holds for exactly these. */
+const tips = (d: PrDetail) => `${d.head}..${d.baseHead ?? ""}`;
 
 /**
  * A fresh look at the open PR before an agent starts on it. Undefined when the agent may start; otherwise what the
@@ -651,6 +666,10 @@ async function resolving(run: Run, f: Factory, env: Env): Promise<boolean> {
   if (report.verdict === "fail")
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` need your call: ${report.summary ?? ""}`);
   if (report.verdict === "pass") {
+    // GitHub can keep flagging a PR that is up to date (seen in a native stack). Don't send the same head back to the
+    // resolver on that flag; the gate and the merge still check it, and hold for a person if it stays (ADR-0021).
+    const d = await env.pr(run.pr);
+    if (d?.head === run.head) run.upToDate = tips(d);
     enter(run, "running", now);
     return true;
   }
@@ -719,8 +738,10 @@ async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promi
   if (report.verdict === "pass") return next(run, now);
   if (report.verdict === "fixed") {
     if (step.repeat !== "until-clean") return next(run, now);
-    if (run.round >= (step.maxRounds ?? 3))
-      return hold(run, now, `${step.name} still fixing after ${run.round} rounds: ${summary}`);
+    // maxRounds bounds the rounds that may fix; the last one's fixes get one more round to check them (ADR-0020).
+    const most = step.maxRounds ?? 3;
+    if (run.round > most)
+      return hold(run, now, `${step.name} still fixing after ${most} rounds and a final check: ${summary}`);
     run.round++;
     enter(run, "awaiting-fix", now);
     return false;
