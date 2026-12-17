@@ -216,9 +216,63 @@ describe("the ADR-0004 pipeline", () => {
     await go(run, env);
     w.report("fixed", "and again");
     await go(run, env);
-    expect(run.stage).toBe("held");
-    expect(run.reason).toBe("review still fixing after 3 rounds: and again");
     expect(w.notices[0]).toBe(`🔧 review fixed what it found on *#7 Fix login*: added a missing null check\n${URL}`);
+    // The last round's fixes still get a fresh check.
+    expect(run.stage).toBe("awaiting-fix");
+  });
+
+  /** A review whose 3 rounds each pushed fixes, now in the final check round on the fixed head. */
+  async function finalCheck() {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    for (const head of ["bbb", "ccc", "ddd"]) {
+      w.report("fixed", `fixed for ${head}`);
+      await go(run, env);
+      w.pr = detail({ head });
+      await go(run, env);
+    }
+    return { w, env, run };
+  }
+
+  test("after the last round's fixes, a final round checks them", async () => {
+    const { w, run } = await finalCheck();
+    expect(at(run)).toBe("agent:agent review");
+    expect(w.spawned).toHaveLength(4);
+    expect(w.spawned[2]!.prompt).toContain("round 3 of at most 3");
+    expect(w.spawned[3]!.prompt).toContain("the final check after 3 rounds of fixes");
+    expect(w.spawned[3]!.prompt).toContain("a person decides instead of another round");
+  });
+
+  test("a final check that passes goes on to the next step", async () => {
+    const { w, env, run } = await finalCheck();
+    w.report("pass", "the fixes hold");
+    await go(run, env);
+    expect(w.merges).toEqual(["ddd squash"]);
+  });
+
+  test("a final check that still fixes holds for a person, with no further round", async () => {
+    const { w, env, run } = await finalCheck();
+    w.report("fixed", "one more");
+    w.pr = detail({ head: "eee" });
+    await go(run, env);
+    expect(run.stage).toBe("held");
+    expect(run.reason).toBe("review still fixing after 3 rounds and a final check: one more");
+    expect(w.spawned).toHaveLength(4);
+    // A retry starts the step over with all its rounds.
+    w.t += 1000;
+    w.reports.push({ pr: URL, at: w.t, step: "", kind: "retry" });
+    await go(run, env);
+    expect(run.round).toBe(1);
+    expect(w.spawned[4]!.prompt).toContain("round 1 of at most 3");
+  });
+
+  test("a final check that fails goes to the fixer as any failure does", async () => {
+    const { w, env, run } = await finalCheck();
+    w.report("fail", "the fix broke login");
+    await go(run, env);
+    expect(run.stage).toBe("fixing");
+    expect(w.spawned.at(-1)!.step).toBe("fix");
   });
 
   test("new commits after the review send the PR back to it", async () => {
@@ -1266,6 +1320,53 @@ describe("conflicts with the base (ADR-0015)", () => {
     w.report("pass", "main was reverted; no conflict left");
     await pre(run, env);
     expect(at(run, PRE)).toBe("agent:agent review");
+  });
+
+  describe("GitHub's conflict flag on a head the resolver found up to date", () => {
+    /** GitHub says it conflicts; the resolver finds the branch already has the base's tip and reports pass. */
+    async function stalePass() {
+      const { w, env } = world();
+      const run = newRun();
+      w.pr = detail({ ...CONFLICT, baseHead: "b1" });
+      await pre(run, env);
+      w.report("pass", "already up to date with main");
+      await pre(run, env);
+      return { w, env, run };
+    }
+
+    test("is not sent to the resolver again: the step goes on", async () => {
+      const { w, env, run } = await stalePass();
+      expect(at(run, PRE)).toBe("agent:agent review");
+      expect(steps(w)).toEqual(["resolve", "review"]);
+      expect(run.resolves).toBe(1);
+      w.report("pass");
+      await pre(run, env);
+      expect(steps(w)).toEqual(["resolve", "review", "verify"]);
+      // The gate still reads GitHub's flag, and a person decides.
+      w.report("pass");
+      await pre(run, env);
+      expect(run.stage).toBe("held");
+      expect(run.reason).toBe("gate merge: it conflicts with `main`");
+      expect(w.merges).toEqual([]);
+    });
+
+    test("a conflict on a new head still goes to the resolver", async () => {
+      const { w, env, run } = await stalePass();
+      w.report("fixed", "renamed it");
+      await pre(run, env);
+      w.pr = detail({ ...CONFLICT, head: "bbb", baseHead: "b1" });
+      await pre(run, env);
+      expect(at(run, PRE)).toBe("resolving:agent review");
+      expect(steps(w)).toEqual(["resolve", "review", "resolve"]);
+    });
+
+    test("a conflict after the base moved still goes to the resolver", async () => {
+      const { w, env, run } = await stalePass();
+      w.pr = detail({ ...CONFLICT, baseHead: "b2" });
+      w.report("pass");
+      await pre(run, env);
+      expect(steps(w)).toEqual(["resolve", "review", "resolve"]);
+    });
   });
 
   test("with conflicts: false, nothing resolves and the gate holds the PR", async () => {
