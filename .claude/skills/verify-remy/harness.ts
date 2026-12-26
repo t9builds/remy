@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Config } from "../../../src/sdk/config";
 
@@ -98,11 +98,14 @@ const SESSION_ENV = [
   "CLAUDE_CODE_SESSION_ATTENDED",
   "CLAUDE_CODE_MESSAGING_SOCKET",
   "CLAUDE_CODE_MESSAGING_TOKEN",
+  "T3CODE_THREAD_ID",
 ];
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SESSION_ENV.includes(k)));
 // A tmux session's processes take their environment from the tmux server, not from the client that asked for it,
 // so the commands run in tmux unset these themselves.
 const unsetSession = `env ${SESSION_ENV.map((k) => `-u ${k}`).join(" ")}`;
+// `t3` is not on PATH everywhere; T3 Code installs it here.
+const t3Env = { ...baseEnv, PATH: `${process.env.PATH}:${join(homedir(), ".t3", "bin")}` };
 const remyEnv = { ...baseEnv, REMY_DIR: HOME, REMY_DAEMON_SERVICE: "0" };
 const remy = (...args: string[]) =>
   spawnSync("bun", [join(CHECKOUT, "src/cli.ts"), ...args], { env: remyEnv, encoding: "utf8" });
@@ -234,6 +237,8 @@ async function launch(args: string[]) {
   writeFileSync(join(REPOS, "fixture", "README.md"), "# fixture\n\nA repo verify-remy's agents work in.\n");
   spawnSync("git", ["add", "."], { cwd: join(REPOS, "fixture") });
   spawnSync("git", ["commit", "-qm", "fixture"], { cwd: join(REPOS, "fixture") });
+  const inT3 = args.includes("--t3");
+  if (inT3) t3Fixture();
   await trust(join(REPOS, "fixture"));
   const id = new Date().toISOString().replace(/[:.]/g, "-");
   writeFileSync(
@@ -249,6 +254,7 @@ async function launch(args: string[]) {
         // The scenarios test the relay, not the implement skill: agents get their task as is.
         spawnTemplate: "{task}",
         autonomy: "notify",
+        ...(inT3 && { t3: { fullAccess: true }, spawnWorktree: true }),
       } satisfies Partial<Config>,
       null,
       2,
@@ -270,6 +276,23 @@ async function launch(args: string[]) {
   console.log(`✓ daemon ${d.pid} for ${CHECKOUT} (REMY_DIR=${HOME})`);
   if (args.includes("--coordinator")) await coordinator(run);
   console.log(`evidence: ${join(EVIDENCE, id)}`);
+}
+
+/**
+ * An agent in T3 runs in the T3 server's environment with the installed plugin, so the fixture repo's own settings turn
+ * that off, run this checkout's hooks and name the run's REMY_DIR. Its worktrees have the file because it's committed.
+ */
+function t3Fixture() {
+  const fixture = join(REPOS, "fixture");
+  const root = "$" + "{CLAUDE_PLUGIN_ROOT}";
+  const { hooks } = JSON.parse(readFileSync(join(CHECKOUT, "hooks", "hooks.json"), "utf8").replaceAll(root, CHECKOUT));
+  mkdirSync(join(fixture, ".claude"));
+  writeFileSync(
+    join(fixture, ".claude", "settings.json"),
+    JSON.stringify({ env: { REMY_DIR: HOME }, enabledPlugins: { "remy@remy": false }, hooks }, null, 2),
+  );
+  spawnSync("git", ["add", "."], { cwd: fixture });
+  spawnSync("git", ["commit", "-qm", "settings"], { cwd: fixture });
 }
 
 /**
@@ -464,20 +487,27 @@ async function snap(args: string[]) {
   console.log(dir);
 }
 
+/** The agents this run started, by the id `remy spawn` recorded; those in T3 go with their project. */
+function removeAgents() {
+  const file = join(HOME, "spawned.json");
+  const spawned = Object.entries<any>(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+  for (const [name, s] of spawned.filter(([, s]) => !s.t3)) {
+    spawnSync("claude", ["stop", s.id ?? name], { env: baseEnv });
+    spawnSync("claude", ["rm", s.id ?? name], { env: baseEnv });
+  }
+  const inT3 = spawned.map(([, s]) => s.t3).filter(Boolean);
+  const fixture = join(REPOS, "fixture");
+  if (inT3.length) spawnSync("t3", ["project", "remove", fixture, "--force"], { env: t3Env });
+  for (const t of inT3) if (t.cwd) spawnSync("git", ["worktree", "remove", "--force", t.cwd], { cwd: fixture });
+}
+
 /** Stop what this run started and remove its state; the evidence stays. */
 async function cleanup() {
   const run = readRun();
   if (run) {
     await snap(["final"]).catch(() => undefined);
     if (run.tmux) tmux("kill-session", "-t", run.tmux);
-    // Agents the coordinator started in this run, by the id `remy spawn` recorded.
-    const spawned = existsSync(join(HOME, "spawned.json"))
-      ? JSON.parse(readFileSync(join(HOME, "spawned.json"), "utf8"))
-      : {};
-    for (const [name, s] of Object.entries<any>(spawned)) {
-      spawnSync("claude", ["stop", s.id ?? name], { env: baseEnv });
-      spawnSync("claude", ["rm", s.id ?? name], { env: baseEnv });
-    }
+    removeAgents();
     remy("daemon", "stop");
     // It writes its last log line as it exits: wait for that, or it recreates the folder removed below.
     if (!(await until(10, () => !alive(run.daemonPid)))) process.kill(run.daemonPid!, "SIGTERM");
@@ -510,7 +540,7 @@ const commands: Record<string, (a: string[]) => Promise<unknown>> = {
 if (!commands[cmd]) {
   console.log(`usage: bun .claude/skills/verify-remy/harness.ts <command>
   accounts                          check the Slack accounts setup.sh created
-  launch [--coordinator]            start this checkout's daemon (and coordinator) against Remy Verify
+  launch [--coordinator] [--t3]     start this checkout's daemon (and coordinator) against Remy Verify; --t3: agents in T3
   coordinator                       start the coordinator for a run launched without one
   doctor                            is this run worth driving?
   say [--channel] [--thread ts] <text>   post as you, in the bot's DM or #${CHANNEL}
