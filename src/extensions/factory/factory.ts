@@ -169,7 +169,7 @@ export const createFactory =
             models: loaded.get(run.repoDir)?.factory?.models,
             slackTask: run.slackTask,
           });
-          return { name: r.name, id: r.id, model: r.model, effort: r.effort };
+          return { name: r.name, id: r.id, model: r.model, effort: r.effort, link: r.link };
         } catch (e: any) {
           if (spawnHitUsageLimit(String(e?.message))) backoffUntil = Date.now() + BACKOFF_MS;
           throw e;

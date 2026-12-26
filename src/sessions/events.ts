@@ -12,7 +12,8 @@ export type RemyEvent = {
   ts: number;
   event: string; // Stop | Notification | SessionEnd | PermissionRequest | PostToolUse | PostToolUseFailure
   type?: string; // notification_type for Notification, reason for SessionEnd, the tool for the others
-  session_id: string;
+  session_id: string; // the thread's id for an agent in T3, which `claude_session` then is Claude Code's id of
+  claude_session?: string;
   cwd?: string;
   message?: string;
   last?: string; // last_assistant_message on Stop, trimmed

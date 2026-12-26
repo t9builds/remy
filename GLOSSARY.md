@@ -24,15 +24,19 @@ _Avoid_: workspace, on its own
 Any Claude Code session on the user's machine, whoever started it.
 
 **Agent**:
-A background session Remy started for a task.
+A session Remy started for a task: in the background, or as a **Thread** in T3 Code.
 _Avoid_: worker, bot
+
+**Thread**:
+An agent's conversation in T3 Code, when `t3` in the config has Remy start agents there. Its id is the agent's; the Claude Code process inside it comes and goes ([ADR-0025](docs/adr/0025-agents-as-t3-code-threads.md)). Slack's threads are always "Slack thread" or "the agent's thread" in chat.
+_Avoid_: T3 session, chat
 
 **Models**:
 The model and effort each session Remy starts runs on (`claude --model`, `--effort`), chosen by the step it is for: a pipeline step's name, `fix`, `resolve`, or `implement` and `coordinator` for the two kinds Remy starts outside a pipeline. A repo's `factory.ts` wins over your config, which wins over Remy's defaults ([ADR-0019](docs/adr/0019-remy-picks-each-sessions-model.md)).
 _Avoid_: tier, profile
 
 **Resume**:
-Continue an agent's own session in the background after it got stuck or its process ended, with its history, branch, worktree and uncommitted edits, under the same id and name. `remy resume` does it for one agent; `remy start` for every unfinished one.
+Continue an agent's own session in the background after it got stuck or its process ended, with its history, branch, worktree and uncommitted edits, under the same id and name. `remy resume` does it for one agent; `remy start` for every unfinished one, except those in T3 Code.
 _Avoid_: restart, respawn (Claude Code's `respawn` restarts a process on a new version), retry (the factory's, which starts a new agent)
 
 **Trace**:

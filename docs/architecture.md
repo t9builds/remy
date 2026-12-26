@@ -15,6 +15,7 @@
 | `src/messengers/telegram/` | Telegram: your chat with your bot, read by long polling, with Slack-style formatting converted to Telegram's |
 | `remy spawn` | `claude --bg -n <kitchen-name> -w <repo-and-task> --permission-mode auto "<task>"` in the chosen repo |
 | `remy resume` (`src/sessions/resume.ts`) | `claude stop <id>` if it runs, then `claude --bg --resume <id> "<carry on>"`. No other options: with any, Claude Code starts a copy under a new id instead, so the session keeps the options it was spawned with |
+| `src/t3/` | Optional: starts, follows, messages and closes agents as [T3 Code threads](t3.md), through the `t3` command |
 | `coordinator.md` | The coordinator's instructions, appended to its system prompt |
 
-Messages to other sessions go through Claude Code's built-in `SendMessage`.
+Messages to other sessions go through Claude Code's built-in `SendMessage`, and to agents in T3 Code through `remy send`.

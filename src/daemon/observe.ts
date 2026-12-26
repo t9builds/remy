@@ -21,6 +21,7 @@ export const sessionRef = (s: SessionView, workspace: string): SessionRef => ({
   slackTask: s.slackTask,
   role: s.role,
   status: s.status,
+  link: s.link,
   pr: s.pr,
   workspace,
 });
@@ -60,6 +61,25 @@ export function snapshotEvents(
     if (!after.has(p.sessionId))
       out.push({ name: "session.ended", payload: { session: sessionRef(p, workspaceOf(p)) } });
   return out;
+}
+
+/**
+ * An agent's turn in T3 that broke off with an error since the last look. No hook says so, so this is what tells the
+ * user, and lets the factory see a usage limit. No previous snapshot: nothing, as in `snapshotEvents`.
+ */
+export function failureEvents(
+  prev: Snapshot | undefined,
+  next: Snapshot,
+  workspaceOf: (s: SessionView) => string,
+): Emitted[] {
+  if (!prev) return [];
+  const failed = new Set(prev.sessions.filter((s) => s.status === "failed").map((s) => s.sessionId));
+  return next.sessions
+    .filter((s) => s.status === "failed" && !failed.has(s.sessionId))
+    .map((s) => ({
+      name: "session.stopped",
+      payload: { session: sessionRef(s, workspaceOf(s)), last: s.error, failed: true },
+    }));
 }
 
 /** Events from a hook event. Being blocked on input is reported by the daemon once it has lasted (`session.asks`). */

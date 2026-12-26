@@ -26,6 +26,8 @@ const ref = (over: Partial<SessionRef> = {}): SessionRef => ({
 test("only idle agents Remy started with a merged PR are closed", () => {
   expect(shouldClose(ref())).toBeTrue();
   expect(shouldClose(ref({ status: "busy" }))).toBeFalse();
+  // T3 doesn't answer, so the agent may be mid-turn.
+  expect(shouldClose(ref({ status: "unreachable" }))).toBeFalse();
   expect(shouldClose(ref({ pr: { ...pr, state: "OPEN" } }))).toBeFalse();
   expect(shouldClose(ref({ pr: undefined }))).toBeFalse();
   expect(shouldClose(ref({ spawned: false }))).toBeFalse();

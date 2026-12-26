@@ -5,9 +5,11 @@
  * PostToolUseFailure record that it was answered, or rejected or interrupted, in the terminal.
  */
 import { askDaemon } from "../link/client";
-import { listAgents } from "../sessions/agents";
+import { isThreadsOwn, listClaudeSessions } from "../sessions/agents";
 import { appendEvent, type RemyEvent } from "../sessions/events";
 import { nameSession } from "../sessions/nicknames";
+import { type Spawned, threadAgent } from "../sessions/spawned";
+import { readJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 
 /** As long as the hook's own timeout (hooks/hooks.json): the picker waits in the terminal at the same time. */
@@ -27,17 +29,21 @@ export async function runHook() {
   if (input.agent_id) return;
   // On a prompt: give a session without a name a kitchen name. Claude Code renames it to `sessionTitle`.
   if (input.hook_event_name === "UserPromptSubmit") {
-    const name = await nameSession(input, async () => (await listAgents()).map((a) => a.name));
+    const name = await nameSession(input, async () => (await listClaudeSessions()).map((a) => a.name));
     if (name)
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: name } }));
     return;
   }
-  if (input.hook_event_name === "PermissionRequest") return relayPicker(input);
+  const thread = await threadOf(input.session_id);
+  if (input.hook_event_name === "PermissionRequest") return relayPicker(input, thread);
+  // T3 ends the process of an idle thread and starts one again for its next message: the agent hasn't ended.
+  if (thread && input.hook_event_name === "SessionEnd") return;
   const ev: RemyEvent = {
     ts: Date.now(),
     event: input.hook_event_name,
     type: input.notification_type ?? input.reason ?? input.tool_name,
-    session_id: input.session_id,
+    session_id: thread ?? input.session_id,
+    claude_session: thread && input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
     last: trim(input.last_assistant_message, 3000, 1500),
@@ -49,17 +55,30 @@ export async function runHook() {
 }
 
 /**
+ * The T3 thread this session runs in, when it is that of an agent Remy started: the agent goes by it. Every process
+ * started in the thread has its id in the environment, so a `claude -p` the agent runs has to be told apart.
+ */
+async function threadOf(sessionId: string): Promise<string | undefined> {
+  const agent = threadAgent(readJson<Spawned>(PATHS.spawned, {}), process.env.T3CODE_THREAD_ID);
+  if (!agent || agent.sessionId === sessionId) return agent?.id;
+  const row = (await listClaudeSessions().catch(() => [])).find((r) => r.sessionId === sessionId);
+  return row && isThreadsOwn(row, agent) ? agent.id : undefined;
+}
+
+/**
  * Ask the user in chat while the picker waits in the terminal: the first answer wins. With the daemon's answer, allow
  * the call with it; with none (no daemon, or answered in the terminal), print nothing and leave the picker as it is.
  */
-async function relayPicker(input: Record<string, any>) {
+async function relayPicker(input: Record<string, any>, thread?: string) {
+  const sessionId = thread ?? input.session_id;
   const questions = input.tool_input?.questions;
   if (input.tool_name !== "AskUserQuestion" || !Array.isArray(questions)) return;
   appendEvent({
     ts: Date.now(),
     event: "PermissionRequest",
     type: input.tool_name,
-    session_id: input.session_id,
+    session_id: sessionId,
+    claude_session: thread && input.session_id,
     cwd: input.cwd,
     message: trim(questions.map((q: any) => q?.question).join(" · "), 500),
     transcript_path: input.transcript_path,
@@ -68,7 +87,7 @@ async function relayPicker(input: Record<string, any>) {
   const reply = await askDaemon<{ answers?: Record<string, string> }>(
     PATHS.socket,
     "picker",
-    { sessionId: input.session_id, cwd: input.cwd, questions },
+    { sessionId, cwd: input.cwd, questions },
     PICKER_WAIT_MS,
   ).catch(() => undefined);
   if (!reply?.answers) return;

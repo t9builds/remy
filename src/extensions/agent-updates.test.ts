@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Events, PostOptions, Remy, SessionRef } from "../sdk/extension";
-import agentUpdates, { turnText } from "./agent-updates";
+import agentUpdates, { failureText, turnText } from "./agent-updates";
 
 const ref = (over: Partial<SessionRef> = {}): SessionRef => ({
   sessionId: "881ab5af-ce03",
@@ -47,6 +47,18 @@ test("an agent's turn goes to its thread as Markdown; a question expects a reply
       opts: { session: "flan", expectReply: true, markdown: true },
     },
   ]);
+});
+
+test("an agent in T3: its error is posted as one, and its question leads to its thread", async () => {
+  const { posts, raise } = setup();
+  const session = ref({ link: "https://t3/1" });
+  await raise("session.stopped", { session, last: "exited with code 143", failed: true });
+  await raise("session.stopped", { session, last: "A or B?", question: "A or B?" });
+  expect(posts.map((p) => p.text)).toEqual([
+    failureText("flan", "exited with code 143", "https://t3/1"),
+    "❓ **flan** asks:\n\nA or B?\n\n_Reply here to answer, or [open it in T3](https://t3/1)._",
+  ]);
+  expect(posts[0]!.text).toContain('Reply "resume" to have it carry on, or [open it in T3](https://t3/1)');
 });
 
 test("the PR an agent opens goes to its thread", async () => {

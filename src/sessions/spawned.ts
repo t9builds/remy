@@ -1,4 +1,5 @@
 /** ~/.remy/spawned.json: the agents `remy spawn` started, what for, and which of them Remy closed because their PR merged. */
+import { sep } from "node:path";
 import type { Effort } from "../sdk/factory";
 
 /** How a merged agent was closed (close.ts). */
@@ -8,7 +9,7 @@ export type Spawned = Record<
   string,
   {
     id?: string;
-    /** The full session id and Claude Code's transcript of it, kept from its first hook event (`noteSession`). */
+    /** Claude Code's full session id and its transcript, kept from its first hook event (`noteSession`). */
     sessionId?: string;
     transcript?: string;
     repo: string;
@@ -24,6 +25,10 @@ export type Spawned = Record<
     /** What it was started on (`claude --model`, `--effort`), from its step's `models`. */
     model?: string;
     effort?: Effort;
+    /** An agent that runs as a T3 Code thread: `id` is then the thread's. `cwd`: the worktree T3 made for it. */
+    t3?: { title: string; link?: string; cwd?: string };
+    /** When Remy closed an agent in T3, whose thread stays there: it isn't listed again. */
+    closed?: number;
     /** Set when its PR merged and remy closed the session (close.ts); such sessions are left out of snapshots. */
     merged?: Merged;
   }
@@ -43,12 +48,27 @@ export function spawnedEntry(spawned: Spawned, name: string, sessionId: string) 
 /**
  * Keep a spawned agent's full session id and transcript path, from a hook event of it; true when that changed the
  * record. `spawn` knows only the short id, and events.jsonl drops old lines, so this is what lets `remy trace` find an
- * agent's transcript later.
+ * agent's transcript later. An agent in T3 goes by its thread's id; `claudeSession` is then Claude Code's.
  */
-export function noteSession(spawned: Spawned, sessionId: string, transcript?: string) {
+export function noteSession(spawned: Spawned, sessionId: string, transcript?: string, claudeSession = sessionId) {
   const s = Object.values(spawned).find((x) => x.id && sessionId?.startsWith(x.id));
-  if (!s || (s.sessionId === sessionId && (s.transcript || !transcript))) return false;
-  s.sessionId = sessionId;
+  if (!s || (s.sessionId === claudeSession && (s.transcript || !transcript))) return false;
+  // `/clear` in T3 gives a thread a new Claude Code session, with a transcript of its own.
+  if (s.sessionId && s.sessionId !== claudeSession) s.transcript = undefined;
+  s.sessionId = claudeSession;
   s.transcript ??= transcript;
   return true;
+}
+
+/** The record of the agent that runs in the T3 thread `threadId`. */
+export const threadAgent = (spawned: Spawned, threadId: string | undefined) =>
+  threadId ? Object.values(spawned).find((s) => s.t3 && s.id === threadId) : undefined;
+
+/**
+ * The folder that decides which workspace a session in `cwd` reports to. T3 makes worktrees in a folder of its own, so
+ * for an agent there it's the agent's repo, which a workspace's `paths` cover.
+ */
+export function routedFolder(spawned: Spawned, cwd: string | undefined) {
+  const inside = (dir: string) => cwd === dir || cwd?.startsWith(dir + sep);
+  return Object.values(spawned).find((s) => s.t3?.cwd && inside(s.t3.cwd))?.repo ?? cwd;
 }

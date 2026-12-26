@@ -1859,6 +1859,33 @@ describe("agents a run lets go of", () => {
   });
 });
 
+describe("a step agent in T3", () => {
+  const link = "https://t3/1";
+  const inT3 = async () => {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    run.agent!.link = link;
+    return { w, env, run };
+  };
+
+  test("a T3 that doesn't answer isn't an agent that stopped", async () => {
+    const { w, env, run } = await inT3();
+    w.status.set("agent1", "unreachable");
+    w.t += 4 * 60_000;
+    await go(run, env);
+    expect(run.stage).toBe("agent");
+  });
+
+  test("one that failed holds the run, with the way to its thread", async () => {
+    const { w, env, run } = await inT3();
+    w.status.set("agent1", "failed");
+    w.t += 4 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe(`review (agent1) stopped without reporting: ${link}`);
+  });
+});
+
 describe("a verdict that lands after the run stopped waiting for it", () => {
   /** The review agent past its 60 minutes, so the run holds it. */
   async function timedOut() {

@@ -188,7 +188,7 @@ function parse(args, options) {
 
 // src/daemon/daemon.ts
 import { appendFileSync as appendFileSync3 } from "fs";
-import { join as join10 } from "path";
+import { join as join11 } from "path";
 
 // src/config/config.ts
 import { readFileSync as readFileSync2, statSync, writeFileSync as writeFileSync2 } from "fs";
@@ -815,7 +815,7 @@ function formatNotice(changes) {
 // src/extensions/agent-updates.ts
 var MAX_LAST = 3000;
 var reportsInThread = (s) => s.spawned && !s.role;
-function turnText(name, last, question) {
+function turnText(name, last, question, link) {
   const said = last?.trim();
   if (!said)
     return;
@@ -828,22 +828,27 @@ ${kept}` : `${kept}
 \`\`\``;
     cut = `${kept}
 
-_(cut; \`claude logs ${name}\` has all of it)_`;
+_(cut; ${link ? `[T3](${link})` : `\`claude logs ${name}\``} has all of it)_`;
   }
   const body = defang(cut);
   return question ? `\u2753 **${name}** asks:
 
 ${body}
 
-_Reply here to answer._` : `**${name}** finished its turn:
+_Reply here to answer${link ? `, or [open it in T3](${link})` : ""}._` : `**${name}** finished its turn:
 
 ${body}`;
 }
+var failureText = (name, error, link) => `\u26A0\uFE0F **${name}** stopped on an error:
+
+${defang(error?.trim().slice(0, MAX_LAST) || "T3 gives no reason")}
+
+_Reply "resume" to have it carry on${link ? `, or [open it in T3](${link})` : ""}._`;
 function agentUpdates(remy) {
-  remy.on("session.stopped", async ({ session, last, question }) => {
+  remy.on("session.stopped", async ({ session, last, question, failed }) => {
     if (!reportsInThread(session))
       return;
-    const text = turnText(session.name, last, question);
+    const text = failed ? failureText(session.name, last, session.link) : turnText(session.name, last, question, session.link);
     if (!text)
       return;
     try {
@@ -1329,10 +1334,11 @@ async function start(run, env, step, prompt) {
   const agent = await env.spawn(run, step, prompt);
   run.agent = { ...agent, startedAt: env.now() };
 }
+var mayWork = (status) => status === "busy" || status === "waiting" || status === "unreachable";
 async function stillWorking(run, env) {
   const seen = await Promise.all((run.earlier ?? []).map(async (a) => ({ a, status: await env.agentStatus(a) })));
   run.earlier = seen.filter((x) => x.status !== undefined).map((x) => x.a);
-  return seen.filter((x) => x.status === "busy" || x.status === "waiting").map((x) => x.a.name);
+  return seen.filter((x) => mayWork(x.status)).map((x) => x.a.name);
 }
 var lastPass = (run, name) => run.reports.findLast((r) => r.step === name && (r.verdict === "pass" || r.verdict === "fixed"));
 async function advance(run, f, autonomy, env) {
@@ -1483,11 +1489,12 @@ async function reportOf(run, step, env) {
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;
-    if (status === "busy" || status === "waiting") {
+    const where = agent.link ? `: ${agent.link}` : "";
+    if (mayWork(status)) {
       if (now - agent.startedAt > minutes * 60000)
-        hold(run, now, `${step.name} (${agent.name}) has worked for over ${minutes} min without reporting`);
+        hold(run, now, `${step.name} (${agent.name}) has worked for over ${minutes} min without reporting${where}`);
     } else if (now - agent.startedAt > GRACE_MS)
-      hold(run, now, `${step.name} (${agent.name}) stopped without reporting`);
+      hold(run, now, `${step.name} (${agent.name}) stopped without reporting${where}`);
     return;
   }
   run.agent = undefined;
@@ -2079,7 +2086,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
           models: loaded.get(run.repoDir)?.factory?.models,
           slackTask: run.slackTask
         });
-        return { name: r.name, id: r.id, model: r.model, effort: r.effort };
+        return { name: r.name, id: r.id, model: r.model, effort: r.effort, link: r.link };
       } catch (e) {
         if (spawnHitUsageLimit(String(e?.message)))
           backoffUntil = Date.now() + BACKOFF_MS;
@@ -2593,7 +2600,7 @@ var createLinear = (world = {}) => (remy) => {
 };
 
 // src/extensions/merged-cleanup.ts
-var shouldClose = (s) => s.spawned && s.pr?.state === "MERGED" && s.status !== "busy";
+var shouldClose = (s) => s.spawned && s.pr?.state === "MERGED" && s.status !== "busy" && s.status !== "unreachable";
 function mergedCleanup(remy) {
   const closing = new Set;
   const closeIfMerged = async (s) => {
@@ -4227,10 +4234,96 @@ async function openWorkspaces(workspaces, sink, opts) {
 }
 var quietSink = { push: async () => {}, permission: async () => {}, log: () => {} };
 
+// src/t3/cli.ts
+import { existsSync as existsSync9 } from "fs";
+import { homedir as homedir3 } from "os";
+import { join as join9 } from "path";
+var TIMEOUT_MS = 60000;
+function t3Command() {
+  const installed = join9(homedir3(), ".t3", "bin", "t3");
+  return Bun.which("t3") ?? (existsSync9(installed) ? installed : undefined);
+}
+var t3 = async (args, stdin) => {
+  const command = t3Command();
+  if (!command)
+    return { ok: false, out: "", err: "no `t3` command on PATH or in ~/.t3/bin; install T3 Code" };
+  const p = Bun.spawn([command, ...args], {
+    stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: TIMEOUT_MS
+  });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { ok: code === 0, out: out.trim(), err: err.trim() };
+};
+function t3Error(r) {
+  const text = r.err || r.out;
+  if (text.includes("ServerOwnsDatabaseError"))
+    return "the T3 server still runs an older version than the `t3` command; restart it";
+  return text.split(`
+`)[0]?.trim() || "`t3` failed without saying why";
+}
+
+// src/t3/threads.ts
+var WORKING = new Set(["preparing", "queued", "starting", "running"]);
+function statusOf(t) {
+  if (t.waitingForInput)
+    return "waiting";
+  if (WORKING.has(t.status) || t.blockedOnThreadWait || t.pendingBackgroundTasks?.length)
+    return "busy";
+  if (t.settled)
+    return "ended";
+  return t.status === "failed" ? "failed" : "idle";
+}
+async function call(run, args, stdin) {
+  const r = await run([...args, "--json"], stdin);
+  if (!r.ok)
+    throw new Error(t3Error(r));
+  return JSON.parse(r.out);
+}
+var show = (id, run) => call(run, ["thread", "show", id, "--messages", "1"]);
+var noProject = (e) => e instanceof Error && e.message.startsWith("No T3 Code project matches");
+async function startThread(o, run = t3) {
+  const args = ["thread", "start", o.repo, "-", "--title", o.title];
+  args.push("--provider", "claudeAgent", "--model", o.model, "--option", `effort=${o.effort}`);
+  if (o.worktree)
+    args.push("--worktree", o.worktree.base, "--branch", o.worktree.branch);
+  const start = () => call(run, args, o.prompt);
+  const { threadId: id } = await start().catch(async (e) => {
+    if (!noProject(e))
+      throw e;
+    const added = await run(["project", "add", o.repo]);
+    return start().catch((again) => {
+      throw noProject(again) ? new Error(`couldn't add ${o.repo} to T3: ${t3Error(added)}`) : again;
+    });
+  });
+  const shown = await show(id, run).catch(() => {
+    return;
+  });
+  return { id, link: shown?.thread.link, cwd: shown?.thread.worktreePath ?? undefined };
+}
+async function listThreads(repo, run = t3) {
+  const rows = await call(run, ["thread", "list", "--project", repo]).catch((e) => {
+    if (noProject(e))
+      return [];
+    throw e;
+  });
+  return rows.map((t) => ({ id: t.threadId, title: t.title, link: t.link, status: statusOf(t) }));
+}
+var threadError = async (id, run = t3) => (await show(id, run).catch(() => {
+  return;
+}))?.error ?? undefined;
+async function sendToThread(id, text, run = t3) {
+  await call(run, ["thread", "send", id, "-"], text);
+}
+async function settleThread(id, run = t3) {
+  await call(run, ["thread", "settle", id]);
+}
+
 // src/sessions/run.ts
-async function run2(cmd, cwd) {
+async function run2(cmd, cwd, timeout) {
   try {
-    const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "ignore" });
+    const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "ignore", timeout });
     const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
     return code === 0 ? out.trim() : undefined;
   } catch {
@@ -4239,11 +4332,56 @@ async function run2(cmd, cwd) {
 }
 
 // src/sessions/agents.ts
-async function listAgents(all = false) {
+async function listClaudeSessions(all = false) {
   const out = await run2(["claude", "agents", "--json", ...all ? ["--all"] : []]);
   if (!out)
     throw new Error("`claude agents --json` failed; is Claude Code \u2265 2.1.224 on PATH?");
   return JSON.parse(out);
+}
+var openThreads = (spawned) => Object.entries(spawned).flatMap(([name, s]) => s.t3 && s.id && !s.merged && !s.closed ? [{ ...s, name }] : []);
+async function threadRows(spawned, t3) {
+  const agents = openThreads(spawned);
+  const byRepo = new Map(await Promise.all([...new Set(agents.map((a) => a.repo))].map(async (repo) => [
+    repo,
+    await listThreads(repo, t3).catch(() => {
+      return;
+    })
+  ])));
+  const rows = agents.map(async (a) => {
+    const threads = byRepo.get(a.repo);
+    const thread = threads?.find((t) => t.id === a.id);
+    if (threads && !thread)
+      return [];
+    return [
+      {
+        sessionId: a.id,
+        name: a.name,
+        kind: "t3",
+        status: thread?.status ?? "unreachable",
+        cwd: a.t3.cwd ?? a.repo,
+        startedAt: a.startedAt,
+        link: thread?.link ?? a.t3.link,
+        error: thread?.status === "failed" ? await threadError(a.id, t3) : undefined
+      }
+    ];
+  });
+  return (await Promise.all(rows)).flat();
+}
+var isThreadsOwn = (row, agent) => !!agent.t3 && (row.sessionId === agent.sessionId || row.name === agent.t3.title);
+function joinRows(claude, threads, spawned) {
+  const inside = new Map;
+  const others = claude.filter((r) => {
+    const agent = Object.values(spawned).find((s) => isThreadsOwn(r, s));
+    if (agent)
+      inside.set(agent.id, r.sessionId);
+    return !agent;
+  });
+  return [...others, ...threads.map((t) => ({ ...t, claudeSession: inside.get(t.sessionId) }))];
+}
+async function listAgents(all = false) {
+  const spawned = readJson(PATHS.spawned, {});
+  const [claude, threads] = await Promise.all([listClaudeSessions(all), threadRows(spawned)]);
+  return joinRows(claude, threads, spawned);
 }
 
 // src/sessions/kitchen-names.ts
@@ -4491,7 +4629,7 @@ function formatTable(s, paint = PLAIN) {
     const where = x.repo ? `${x.repo}${x.branch ? `@${x.branch}` : ""}` : x.cwd;
     const pr = x.pr ? ` \xB7 PR ${prLabel(x.pr, paint)} ${paint.dim(x.pr.url)}` : "";
     const about = x.about ? paint.dim(` \u2014 ${aboutOf(x.about, 80)}`) : "";
-    return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}]`)} ${where}${pr}${about}`;
+    return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${x.kind === "t3" ? ", T3" : ""}]`)} ${where}${pr}${about}`;
   }).join(`
 `);
 }
@@ -4505,6 +4643,10 @@ function ago(ms) {
 }
 function formatSession(x, now = Date.now(), paint = PLAIN) {
   const lines = [formatTable({ takenAt: now, sessions: [{ ...x, about: undefined }] }, paint), `  folder: ${x.cwd}`];
+  if (x.link)
+    lines.push(`  T3: ${x.link}`);
+  if (x.error)
+    lines.push(`  failed: ${aboutOf(x.error, 300)}`);
   if (x.about)
     lines.push(`  about: ${aboutOf(x.about, 300)}`);
   if (x.pr) {
@@ -4545,6 +4687,7 @@ function rotate() {
 var readEvents = () => readJsonl(PATHS.events);
 
 // src/sessions/git.ts
+import { existsSync as existsSync10 } from "fs";
 var GITHUB_REMOTE = /github\.com[:/](.+?)(\.git)?$/;
 var repoCache = new Map;
 function githubRepoOf(cwd) {
@@ -4570,6 +4713,28 @@ async function gitInfo(cwd) {
   const remote = await run2(["git", "remote", "get-url", "origin"], cwd);
   const repo = remote?.match(GITHUB_REMOTE)?.[1] ?? top?.split("/").pop();
   return { branch: branch || undefined, repo };
+}
+var worktreeBranch = (label) => `worktree-${label}`;
+var hasBranch = (cwd, name) => Bun.spawnSync(["git", "show-ref", "--verify", "--quiet", `refs/heads/${name}`], { cwd }).exitCode === 0;
+var FETCH_TIMEOUT_MS = 30000;
+async function worktreeBase(cwd) {
+  const head = await run2(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd);
+  if (!head)
+    return "HEAD";
+  await run2(["git", "fetch", "origin", head.replace(/^origin\//, "")], cwd, FETCH_TIMEOUT_MS);
+  return head;
+}
+var allPushed = async (cwd, ref) => await run2(["git", "log", "-1", "--format=%h", ref, "--not", "--remotes"], cwd) === "";
+async function removeWorktree(repo, path, branch) {
+  if (existsSync10(path)) {
+    if (await run2(["git", "status", "--porcelain"], path) !== "" || !await allPushed(path, "HEAD"))
+      return false;
+    if (await run2(["git", "worktree", "remove", path], repo) === undefined)
+      return false;
+  }
+  if (await allPushed(repo, branch))
+    await run2(["git", "branch", "-D", branch], repo);
+  return true;
 }
 async function prInfo(cwd, branch) {
   const out = await run2([
@@ -4813,6 +4978,7 @@ function endOfHeredoc(text, from, delimiter, tabs) {
 }
 
 // src/sessions/spawned.ts
+import { sep as sep2 } from "path";
 function spawnedEntry(spawned, name, sessionId) {
   const byId = Object.values(spawned).find((s) => s.id && sessionId.startsWith(s.id));
   if (byId)
@@ -4820,13 +4986,20 @@ function spawnedEntry(spawned, name, sessionId) {
   const s = spawned[name];
   return s && !s.id ? s : undefined;
 }
-function noteSession(spawned, sessionId, transcript) {
+function noteSession(spawned, sessionId, transcript, claudeSession = sessionId) {
   const s = Object.values(spawned).find((x) => x.id && sessionId?.startsWith(x.id));
-  if (!s || s.sessionId === sessionId && (s.transcript || !transcript))
+  if (!s || s.sessionId === claudeSession && (s.transcript || !transcript))
     return false;
-  s.sessionId = sessionId;
+  if (s.sessionId && s.sessionId !== claudeSession)
+    s.transcript = undefined;
+  s.sessionId = claudeSession;
   s.transcript ??= transcript;
   return true;
+}
+var threadAgent = (spawned, threadId) => threadId ? Object.values(spawned).find((s) => s.t3 && s.id === threadId) : undefined;
+function routedFolder(spawned, cwd) {
+  const inside = (dir) => cwd === dir || cwd?.startsWith(dir + sep2);
+  return Object.values(spawned).find((s) => s.t3?.cwd && inside(s.t3.cwd))?.repo ?? cwd;
 }
 
 // src/sessions/snapshot.ts
@@ -4848,6 +5021,9 @@ async function takeSnapshot(config = loadConfig()) {
       name: a.name,
       kind: a.kind,
       status: a.status ?? "ended",
+      link: a.link,
+      error: a.error,
+      claudeSession: a.claudeSession,
       cwd,
       startedAt: a.startedAt,
       spawned: !!spawn,
@@ -4931,13 +5107,59 @@ function closeSession(id, run = runSync) {
   const rm = run(["claude", "rm", id]);
   return rm.ok ? "session and worktree removed" : run(["claude", "stop", id]).ok ? `stopped; worktree kept (${rm.out})` : `not removed (${rm.out})`;
 }
-function closeAndRecord(spawned, s, merged, run = runSync) {
+var realThreadWorld = {
+  settle: (id) => settleThread(id),
+  interrupt: async (agent) => {
+    const pid = (await listClaudeSessions().catch(() => [])).find((r) => isThreadsOwn(r, agent))?.pid;
+    if (!pid)
+      return false;
+    process.kill(pid, "SIGINT");
+    return true;
+  },
+  removeWorktree,
+  sleep: (ms) => Bun.sleep(ms)
+};
+async function settle(id, agent, w) {
+  try {
+    return await w.settle(id);
+  } catch (e) {
+    if (!await w.interrupt(agent))
+      throw e;
+  }
+  for (let i = 0;; i++) {
+    await w.sleep(500);
+    try {
+      return await w.settle(id);
+    } catch (e) {
+      if (i >= 20)
+        throw e;
+    }
+  }
+}
+async function closeThread(id, agent, w) {
+  try {
+    await settle(id, agent, w);
+  } catch (e) {
+    return `not removed (${e?.message ?? e})`;
+  }
+  agent.closed = Date.now();
+  if (!agent.t3?.cwd)
+    return "thread settled in T3";
+  return await w.removeWorktree(agent.repo, agent.t3.cwd, worktreeBranch(agent.label ?? "")) ? "thread settled in T3, worktree removed" : "stopped; worktree kept (uncommitted or unpushed work)";
+}
+async function closeAndRecord(spawned, s, merged, run = runSync, threadWorld = realThreadWorld) {
   const spawn = spawnedEntry(spawned, s.name, s.sessionId);
   const id = spawn?.id ?? s.sessionId;
-  const cleanup = closeSession(id, run);
+  const cleanup = spawn?.t3 ? await closeThread(id, spawn, threadWorld) : closeSession(id, run);
   if (spawn && merged)
     Object.assign(spawn, { id, merged: { at: Date.now(), pr: merged.url, number: merged.number, cleanup } });
   return cleanup;
+}
+function keepClosed(now, closed, s) {
+  const from = spawnedEntry(closed, s.name, s.sessionId);
+  const to = from && Object.values(now).find((x) => x.startedAt === from.startedAt && x.repo === from.repo);
+  if (to)
+    Object.assign(to, { id: from.id, merged: from.merged, closed: from.closed });
 }
 var closedAsMerged = (spawned, sessionId) => Object.values(spawned).some((s) => s.merged && s.id && sessionId.startsWith(s.id));
 function formatMerged(spawned) {
@@ -4949,8 +5171,8 @@ function formatMerged(spawned) {
 }
 
 // src/sessions/spawn.ts
-import { existsSync as existsSync9 } from "fs";
-import { basename as basename2, join as join9 } from "path";
+import { existsSync as existsSync11 } from "fs";
+import { basename as basename2, join as join10 } from "path";
 
 // src/shared/models.ts
 var JUDGMENT = { model: "opus", effort: "high" };
@@ -4988,7 +5210,8 @@ var SESSION_ENV = new Set([
   "CLAUDE_CODE_CHILD_SESSION",
   "CLAUDE_CODE_SESSION_ATTENDED",
   "CLAUDE_CODE_MESSAGING_SOCKET",
-  "CLAUDE_CODE_MESSAGING_TOKEN"
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "T3CODE_THREAD_ID"
 ]);
 var agentEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && !SESSION_ENV.has(k)));
 function slug(s) {
@@ -5002,6 +5225,37 @@ var TURN_REPORT = `The last message of each of your turns is posted to the user'
 - Keep it under about 10 lines, in Slack mrkdwn: *bold*, _italic_, \`code\`, <https://url|label>, no headings or tables.
 Decide what you can decide yourself and carry on; don't stop to ask what isn't the user's call.`;
 var turnReportArgs = (role) => role ? [] : ["--append-system-prompt", TURN_REPORT];
+var startsInT3 = (config) => !!config.t3 && config.t3.enabled !== false;
+function checkT3Access(config, mode) {
+  if (config.t3?.fullAccess !== true)
+    throw new Error('T3 starts every agent with full access (no permission checks). Set "t3": { "fullAccess": true } to allow that, or "enabled": false to start agents with `claude --bg`');
+  if (mode && mode !== "bypassPermissions")
+    throw new Error(`T3 can't start an agent in permission mode "${mode}": its command only starts them with full access`);
+}
+var t3Prompt = (prompt, role) => role ? prompt : `${prompt}
+
+---
+How to end your turns, this one and every later one:
+${TURN_REPORT}`;
+function startBackground(s) {
+  const cmd = ["claude", "--bg", "-n", s.name, "--permission-mode", s.mode ?? s.config.spawnPermissionMode];
+  if (s.worktree)
+    cmd.push("-w", s.label);
+  cmd.push(...modelArgs(s), ...remyDirArgs(), ...turnReportArgs(s.role), s.prompt);
+  const r = Bun.spawnSync(cmd, { cwd: s.cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
+  const output = (r.stdout.toString() + r.stderr.toString()).trim();
+  if (r.exitCode !== 0)
+    throw new Error(`claude --bg failed (${r.exitCode}): ${output}`);
+  return { id: output.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1], output };
+}
+async function startInT3(s) {
+  checkT3Access(s.config, s.mode);
+  const title = `${s.name} \xB7 ${s.label}`;
+  const worktree = s.worktree ? { base: await worktreeBase(s.cwd), branch: worktreeBranch(s.label) } : undefined;
+  const { model, effort, cwd: repo } = s;
+  const thread = await startThread({ repo, title, prompt: t3Prompt(s.prompt, s.role), model, effort, worktree });
+  return { id: thread.id, t3: { title, link: thread.link, cwd: thread.cwd }, output: `T3 thread ${thread.id}` };
+}
 async function spawnAgent(opts) {
   const config = loadConfig();
   const { model, effort } = sessionModel(opts.step ?? "implement", opts.models, configModels(config));
@@ -5013,19 +5267,15 @@ async function spawnAgent(opts) {
     name = `${slug(opts.name)}-${i}`;
   let label = slug(`${basename2(cwd)}-${opts.task.split(/\s+/).slice(0, 4).join(" ")}`);
   const base = label;
-  for (let i = 2;existsSync9(join9(cwd, ".claude", "worktrees", label)); i++)
+  const inT3 = startsInT3(config);
+  const used = (l) => existsSync11(join10(cwd, ".claude", "worktrees", l)) || inT3 && hasBranch(cwd, worktreeBranch(l));
+  for (let i = 2;used(label); i++)
     label = `${base}-${i}`;
   const prompt = opts.prompt ?? config.spawnTemplate.replaceAll("{task}", opts.taskText ?? opts.task);
   const worktree = opts.worktree ?? config.spawnWorktree;
-  const cmd = ["claude", "--bg", "-n", name, "--permission-mode", opts.permissionMode ?? config.spawnPermissionMode];
-  if (worktree)
-    cmd.push("-w", label);
-  cmd.push(...modelArgs({ model, effort }), ...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
-  const out = (r.stdout.toString() + r.stderr.toString()).trim();
-  if (r.exitCode !== 0)
-    throw new Error(`claude --bg failed (${r.exitCode}): ${out}`);
-  const id = out.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1];
+  const { role, permissionMode: mode } = opts;
+  const s = { cwd, name, label, prompt, role, mode, worktree, config, model, effort };
+  const { id, t3, output } = inT3 ? await startInT3(s) : startBackground(s);
   const spawned = readJson(PATHS.spawned, {});
   spawned[name] = {
     id,
@@ -5037,10 +5287,11 @@ async function spawnAgent(opts) {
     role: opts.role,
     pr: opts.pr,
     model,
-    effort
+    effort,
+    t3
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output: out, model, effort };
+  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link };
 }
 
 // src/sessions/waiting-list.ts
@@ -5065,6 +5316,15 @@ function questionOf(last) {
   const end = lines.at(-1);
   const q = end && !asks(end) && asksThenYou(end) || lines.findLast(asks);
   return q ? short(q) : undefined;
+}
+function threadItemOf(s) {
+  if (s.status === "unreachable")
+    return { rank: 2, why: "T3 doesn't answer", action: "check that its server runs" };
+  if (s.status === "failed" && !s.role)
+    return { rank: 0, why: `failed: ${short(s.error ?? "no reason given")}`, action: 'reply "resume"' };
+  if (s.status === "waiting" && s.lastEvent?.type === "permission_prompt")
+    return { rank: 0, why: "wants a permission", action: "answer it in T3" };
+  return itemOf(s);
 }
 function itemOf(s) {
   const pr = s.pr?.state === "OPEN" ? s.pr : undefined;
@@ -5098,7 +5358,7 @@ function itemOf(s) {
 function waitingListOf(snapshot) {
   const items = [];
   for (const s of snapshot.sessions) {
-    const it = itemOf(s);
+    const it = s.kind === "t3" ? threadItemOf(s) : itemOf(s);
     if (it)
       items.push({
         ...it,
@@ -5107,6 +5367,7 @@ function waitingListOf(snapshot) {
         cwd: s.cwd,
         repo: s.repo,
         pr: s.pr?.url,
+        link: s.link,
         since: s.lastEvent?.ts ?? s.startedAt
       });
   }
@@ -5122,7 +5383,8 @@ _${busy} more working on their own_` : "";
   const lines = items.map((it) => {
     const name = !it.pr ? it.session : plain ? `${it.session} (${it.pr})` : `<${it.pr}|${it.session}>`;
     const what = about.get(it.sessionId);
-    return `${MARK[it.rank]} *${name}* \xB7 ${it.why} \u2192 ${it.action}${what ? `
+    const t3 = !it.link ? "" : plain ? ` (T3: ${it.link})` : ` \xB7 <${it.link}|T3>`;
+    return `${MARK[it.rank]} *${name}* \xB7 ${it.why} \u2192 ${it.action}${t3}${what ? `
       _${aboutOf(what, 60)}_` : ""}`;
   });
   return `*Waiting on you (${items.length})*
@@ -5184,6 +5446,7 @@ var sessionRef = (s, workspace) => ({
   slackTask: s.slackTask,
   role: s.role,
   status: s.status,
+  link: s.link,
   pr: s.pr,
   workspace
 });
@@ -5221,6 +5484,15 @@ function snapshotEvents(prev, next, workspaceOf) {
     if (!after.has(p.sessionId))
       out.push({ name: "session.ended", payload: { session: sessionRef(p, workspaceOf(p)) } });
   return out;
+}
+function failureEvents(prev, next, workspaceOf) {
+  if (!prev)
+    return [];
+  const failed = new Set(prev.sessions.filter((s) => s.status === "failed").map((s) => s.sessionId));
+  return next.sessions.filter((s) => s.status === "failed" && !failed.has(s.sessionId)).map((s) => ({
+    name: "session.stopped",
+    payload: { session: sessionRef(s, workspaceOf(s)), last: s.error, failed: true }
+  }));
 }
 function hookEvents(e, session) {
   if (e.event === "Stop") {
@@ -5517,7 +5789,8 @@ async function push(kind, content, meta = {}) {
 }
 function tell(kind, content, meta) {
   log("push", kind, meta.workspace ?? "", content.slice(0, 120).replace(/\n/g, " "), link2.connected ? "" : "(held)");
-  link2.push({ kind, content, meta: { ...meta, kind } });
+  const t3 = meta.session && readJson(PATHS.spawned, {})[meta.session]?.t3;
+  link2.push({ kind, content, meta: { ...meta, ...t3 && { t3: t3.link ?? "yes" }, kind } });
 }
 var sink = {
   push,
@@ -5531,7 +5804,10 @@ var off = [];
 var active;
 var opened;
 var ready = new Promise((r) => opened = r);
-var workspaceOf = (cwd, repo) => workspaceFor({ cwd, repo: repo ?? githubRepoOf(cwd) }, active)?.name ?? "";
+var workspaceOf = (cwd, repo) => {
+  const folder = routedFolder(readJson(PATHS.spawned, {}), cwd);
+  return workspaceFor({ cwd: folder, repo: repo ?? githubRepoOf(cwd) }, active)?.name ?? "";
+};
 function bridgeFor(workspace, cwd) {
   const b = workspace && bridges.get(workspace) || bridges.get(workspaceOf(cwd)) || bridges.values().next().value;
   if (!b)
@@ -5675,7 +5951,7 @@ async function onEvent(e) {
   if (e.cwd)
     cwdById.set(e.session_id, e.cwd);
   const spawned = readJson(PATHS.spawned, {});
-  if (noteSession(spawned, e.session_id, e.transcript_path))
+  if (noteSession(spawned, e.session_id, e.transcript_path, e.claude_session))
     writeJson(PATHS.spawned, spawned);
   scheduleWaitingList();
   pickers.ended(e);
@@ -5832,6 +6108,12 @@ async function emit(events) {
   }
 }
 var viewWorkspace = (s) => workspaceOf(s.cwd, s.repo);
+function noteThreadSessions(snap) {
+  const spawned = readJson(PATHS.spawned, {});
+  const noted = snap.sessions.filter((s) => s.claudeSession && noteSession(spawned, s.sessionId, undefined, s.claudeSession));
+  if (noted.length)
+    writeJson(PATHS.spawned, spawned);
+}
 var observing = false;
 async function observe() {
   if (observing)
@@ -5841,7 +6123,8 @@ async function observe() {
     const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
-    await emit(snapshotEvents(prev, next, viewWorkspace));
+    noteThreadSessions(next);
+    await emit([...snapshotEvents(prev, next, viewWorkspace), ...failureEvents(prev, next, viewWorkspace)]);
     if (prev)
       await host.emit("tick", { at: next.takenAt });
     await refreshWaitingList(next);
@@ -5881,8 +6164,10 @@ function newHost() {
       if (!s)
         throw new Error(`no session named "${name}"`);
       const spawned = readJson(PATHS.spawned, {});
-      const cleanup = closeAndRecord(spawned, s, opts?.merged);
-      writeJson(PATHS.spawned, spawned);
+      const cleanup = await closeAndRecord(spawned, s, opts?.merged);
+      const now = readJson(PATHS.spawned, {});
+      keepClosed(now, spawned, s);
+      writeJson(PATHS.spawned, now);
       agentsCache.at = 0;
       if (lastSnapshot)
         lastSnapshot = { ...lastSnapshot, sessions: lastSnapshot.sessions.filter((x) => x.sessionId !== s.sessionId) };
@@ -5895,7 +6180,7 @@ function newHost() {
     waitingListChanged: () => scheduleWaitingList(1000),
     waitingListText: async (workspace) => waitingListText(await takeSnapshot(config), workspace),
     log,
-    stateDir: join10(REMY_DIR, "state")
+    stateDir: join11(REMY_DIR, "state")
   });
 }
 var stopping = false;
@@ -6100,8 +6385,8 @@ async function daemon(args) {
 }
 
 // src/cli/commands/factory.ts
-import { existsSync as existsSync10 } from "fs";
-import { join as join11 } from "path";
+import { existsSync as existsSync12 } from "fs";
+import { join as join12 } from "path";
 var disabledNote = (what) => {
   try {
     return loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
@@ -6109,7 +6394,7 @@ var disabledNote = (what) => {
     return import_picocolors.default.yellow(`! ${e.message}`);
   }
 };
-var pickupNote = (s) => pickupWorkspaces(loadConfig().workspaces).length ? formatPickup(s, existsSync10(PATHS.autoPickupDisabled)) : undefined;
+var pickupNote = (s) => pickupWorkspaces(loadConfig().workspaces).length ? formatPickup(s, existsSync12(PATHS.autoPickupDisabled)) : undefined;
 var say = (...lines) => console.log(lines.filter(Boolean).join(`
 `));
 function conflictsLine(f) {
@@ -6128,9 +6413,9 @@ async function factory(args) {
     const root = repoRootOf(positionals[1] ? resolveRepo(positionals[1], c.repoRoots) : process.cwd());
     const l = await loadFactory(root);
     if (!l.mtime)
-      throw new Error(`no ${join11(root, ".remy", "factory.ts")}`);
+      throw new Error(`no ${join12(root, ".remy", "factory.ts")}`);
     if (l.error)
-      throw new Error(`${join11(root, ".remy", "factory.ts")}: ${l.error}`);
+      throw new Error(`${join12(root, ".remy", "factory.ts")}: ${l.error}`);
     const f = l.factory;
     const trusted = trustedRepos(c).some((r) => r.root === root);
     say(f.steps.map((s, i) => `${i + 1}. ${s.kind} ${s.name}${"env" in s && s.env ? ` (${s.env})` : ""}`).join(`
@@ -6183,7 +6468,7 @@ function startReport(pr, c, root, l) {
   if (!root)
     throw new Error(`${repo} isn't in extensions.repos in ${PATHS.config}, so the factory doesn't run there`);
   if (!l?.factory)
-    throw new Error(`${join11(root, ".remy", "factory.ts")}: ${l?.error ?? "not found"}`);
+    throw new Error(`${join12(root, ".remy", "factory.ts")}: ${l?.error ?? "not found"}`);
   if (lowerLevel(l.factory.autonomy ?? "notify", c.autonomy) === "notify")
     throw new Error(`autonomy is notify for ${repo}, so the factory only reports; \`remy factory check\` says why`);
   const workspace = workspaceFor({ cwd: root, repo }, c)?.name;
@@ -6208,7 +6493,8 @@ async function report(args) {
   if (!step || !["pass", "fail", "fixed"].includes(verdict ?? "") || !values.summary || !/^https:\/\/github\.com\/.+\/pull\/\d+$/.test(values.pr ?? ""))
     throw new Error(usage);
   const session = process.env.CLAUDE_CODE_SESSION_ID;
-  const spawn = session ? spawnedEntry(readJson(PATHS.spawned, {}), "", session) : undefined;
+  const spawned = readJson(PATHS.spawned, {});
+  const spawn = threadAgent(spawned, process.env.T3CODE_THREAD_ID) ?? (session ? spawnedEntry(spawned, "", session) : undefined);
   appendReport({
     pr: values.pr,
     step,
@@ -6235,8 +6521,8 @@ async function post(args) {
 }
 
 // src/sessions/resume.ts
-import { existsSync as existsSync11 } from "fs";
-import { homedir as homedir3 } from "os";
+import { existsSync as existsSync13 } from "fs";
+import { homedir as homedir4 } from "os";
 var STUCK_MS = 60 * 60000;
 var resumeCommand = (sessionId, prompt) => ["claude", "--bg", "--resume", sessionId, prompt];
 var resumeEnv = (env = process.env) => Object.fromEntries(Object.entries(agentEnv(env)).filter(([k]) => !k.startsWith("CMUX_")));
@@ -6279,7 +6565,7 @@ var realToResumeWorld = {
   spawned: () => readJson(PATHS.spawned, {}),
   agents: () => listAgents(true),
   latest: latestEvents2,
-  exists: existsSync11,
+  exists: existsSync13,
   lookup: async (cwd) => {
     const { branch, repo } = await gitInfo(cwd);
     return { repo, pr: branch && !NO_PR_BRANCHES.has(branch) ? await prInfo(cwd, branch) : undefined };
@@ -6314,17 +6600,28 @@ function resumable(rows, spawned, name) {
   const row = rowOf(rows, name, spawned[name]);
   if (!row)
     throw new Error(`no session "${name}"; \`remy status\` lists them`);
-  if (row.kind !== "background")
+  if (row.kind !== "background" && row.kind !== "t3")
     throw new Error(`${name} runs in a terminal, not in the background: continue it there`);
   const spawn = spawnedEntry(spawned, row.name, row.sessionId);
   if (spawn?.merged)
     throw new Error(`${name} was closed when its PR merged (${spawn.merged.pr})`);
   if (spawn?.role)
     throw new Error(`${name} is the factory's ${spawn.role} agent; \`remy factory retry ${spawn.pr}\` runs its step again`);
+  if (row.kind === "t3")
+    checkThreadResumes(row);
   return row;
+}
+function checkThreadResumes(row) {
+  if (row.status === "busy")
+    throw new Error(`${row.name} is working: ${row.link}`);
+  if (row.status === "waiting")
+    throw new Error(`${row.name} waits for an answer; \`remy send ${row.name} "<answer>"\` gives it, or T3: ${row.link}`);
+  if (row.status === "unreachable")
+    throw new Error("T3 doesn't answer; start its server first");
 }
 var realWorld = {
   run: runSync2,
+  sendToThread: (id, text) => sendToThread(id, text),
   agents: () => listAgents(true),
   spawned: () => readJson(PATHS.spawned, {}),
   sleep: (ms) => Bun.sleep(ms),
@@ -6335,6 +6632,10 @@ async function resumeSession(name, why = "the user asked for it", world = {}) {
   const w = { ...realWorld, ...world };
   const run = w.run;
   const row = resumable(await w.agents(), w.spawned(), name);
+  if (row.kind === "t3") {
+    await w.sendToThread(row.sessionId, resumePrompt(why));
+    return { name, sessionId: row.sessionId, stopped: false, output: `T3 thread ${row.link}` };
+  }
   if (row.pid) {
     const stop = run(["claude", "stop", row.id ?? row.sessionId.slice(0, 8)]);
     if (!stop.ok)
@@ -6346,7 +6647,7 @@ async function resumeSession(name, why = "the user asked for it", world = {}) {
       await w.sleep(500);
     }
   }
-  const cwd = existsSync11(row.cwd) ? row.cwd : homedir3();
+  const cwd = existsSync13(row.cwd) ? row.cwd : homedir4();
   const r = run(resumeCommand(row.sessionId, resumePrompt(why)), { cwd, env: resumeEnv() });
   if (!r.ok)
     throw new Error(`claude --bg --resume failed: ${r.out}`);
@@ -6399,6 +6700,27 @@ async function resumeUnfinished(c) {
   }
 }
 
+// src/sessions/send.ts
+var realWorld2 = { agents: () => listAgents(), send: (id, text) => sendToThread(id, text) };
+async function sendToAgent(name, text, w = realWorld2) {
+  const row = (await w.agents()).find((r) => r.name === name);
+  if (!row)
+    throw new Error(`no session "${name}"; \`remy status\` lists them`);
+  if (row.kind !== "t3")
+    throw new Error(`${name} doesn't run in T3; message it with Claude Code's SendMessage`);
+  await w.send(row.sessionId, text);
+}
+
+// src/cli/commands/send.ts
+async function send2(args) {
+  const [name, ...rest] = parse(args, {}).positionals;
+  const text = rest.join(" ").trim();
+  if (!name || !text)
+    throw new Error(`usage: ${import_picocolors.default.cyan("remy send <name> <message\u2026>")}`);
+  await sendToAgent(name, text);
+  console.log(`Sent to ${name}.`);
+}
+
 // src/cli/commands/spawn.ts
 async function spawn(args) {
   const { values, positionals } = parse(args, {
@@ -6426,8 +6748,8 @@ async function spawn(args) {
 // src/cli/commands/start.ts
 import { spawn as spawn2 } from "child_process";
 import { openSync as openSync2 } from "fs";
-import { homedir as homedir4 } from "os";
-import { join as join12 } from "path";
+import { homedir as homedir5 } from "os";
+import { join as join13 } from "path";
 
 // src/cli/doctor.ts
 function sh(cmd) {
@@ -6460,6 +6782,27 @@ var linearChecks = (c) => c.workspaces.filter((ws) => ws.linear).map((ws) => ({
   workspace: ws.name,
   hint: `run \`remy setup ${ws.name}\`, or set REMY_LINEAR_TOKEN_${ws.name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`
 }));
+async function t3Checks(c) {
+  if (!startsInT3(c))
+    return [];
+  const url = await t3(["mcp", "url"]);
+  const rows = [
+    { label: "T3 server answers", ok: url.ok, hint: t3Error(url) },
+    {
+      label: "T3 agents may have full access",
+      ok: c.t3?.fullAccess === true,
+      hint: `T3 starts agents with no permission checks; allow it with "t3": { "fullAccess": true } in ${PATHS.config}`
+    }
+  ];
+  if (process.env.REMY_DIR)
+    rows.push({
+      label: "REMY_DIR in T3",
+      ok: false,
+      optional: true,
+      hint: "agents in T3 get the T3 server's environment: start it with the same REMY_DIR, or their hooks report to ~/.remy"
+    });
+  return rows;
+}
 async function doctor() {
   const rows = [];
   const v = sh(["claude", "--version"]).out.match(/(\d+)\.(\d+)\.(\d+)/);
@@ -6485,6 +6828,7 @@ async function doctor() {
   const perWorkspace = await Promise.all(c.workspaces.map(async (ws) => (await checkWorkspace(ws)).map((r) => ({ ...r, workspace: ws.name }))));
   rows.push(...perWorkspace.flat());
   rows.push(...linearChecks(c));
+  rows.push(...await t3Checks(c));
   const byBot = new Map;
   for (const ws of c.workspaces.filter((w) => w.telegram)) {
     const token = readToken(ws.name, "telegram-bot");
@@ -6538,12 +6882,12 @@ ${errorLine(`fix the ${import_picocolors.default.red("\u2717")} items first (${i
     }
     console.log("");
   }
-  await ensureDaemon(c.repoRoots[0] ?? homedir4());
+  await ensureDaemon(c.repoRoots[0] ?? homedir5());
   await resumeUnfinished(c);
   writeJson(PATHS.mcpConfig, {
-    mcpServers: { remy: { command: process.execPath, args: [join12(PLUGIN_ROOT, "dist", "channel.js")] } }
+    mcpServers: { remy: { command: process.execPath, args: [join13(PLUGIN_ROOT, "dist", "channel.js")] } }
   });
-  const cwd = c.repoRoots[0] ?? homedir4();
+  const cwd = c.repoRoots[0] ?? homedir5();
   const args = [
     "claude",
     "-n",
@@ -6555,7 +6899,7 @@ ${errorLine(`fix the ${import_picocolors.default.red("\u2717")} items first (${i
     "--dangerously-load-development-channels",
     "server:remy",
     "--append-system-prompt-file",
-    join12(PLUGIN_ROOT, "coordinator.md"),
+    join13(PLUGIN_ROOT, "coordinator.md"),
     ...modelArgs(model, extra),
     ...extra,
     "Coordinator started. Run `remy status`, then post a short hello to each working workspace with how many of its sessions are running and which need attention."
@@ -6599,7 +6943,7 @@ async function ensureDaemon(cwd) {
   }
   const out = openSync2(PATHS.log, "a");
   const env = { ...process.env, REMY_DAEMON_SERVICE: "0" };
-  spawn2(process.execPath, [join12(PLUGIN_ROOT, "dist", "cli.js"), "daemon"], {
+  spawn2(process.execPath, [join13(PLUGIN_ROOT, "dist", "cli.js"), "daemon"], {
     cwd,
     detached: true,
     stdio: ["ignore", out, out],
@@ -6640,20 +6984,20 @@ async function changes() {
 }
 
 // src/cli/commands/trace.ts
-import { existsSync as existsSync13 } from "fs";
-import { join as join14 } from "path";
+import { existsSync as existsSync15 } from "fs";
+import { join as join15 } from "path";
 
 // src/sessions/transcript.ts
-import { existsSync as existsSync12, readdirSync as readdirSync2 } from "fs";
-import { homedir as homedir5 } from "os";
-import { join as join13 } from "path";
-var projectDirOf = (cwd, claudeDir = claudeHome()) => join13(claudeDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
-var claudeHome = () => process.env.CLAUDE_CONFIG_DIR ?? join13(homedir5(), ".claude");
+import { existsSync as existsSync14, readdirSync as readdirSync2 } from "fs";
+import { homedir as homedir6 } from "os";
+import { join as join14 } from "path";
+var projectDirOf = (cwd, claudeDir = claudeHome()) => join14(claudeDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+var claudeHome = () => process.env.CLAUDE_CONFIG_DIR ?? join14(homedir6(), ".claude");
 function findTranscript(id, cwd, claudeDir = claudeHome()) {
   const inDir = (dir) => {
     try {
       const f = readdirSync2(dir).find((n) => n.startsWith(id) && n.endsWith(".jsonl"));
-      return f ? join13(dir, f) : undefined;
+      return f ? join14(dir, f) : undefined;
     } catch {
       return;
     }
@@ -6661,10 +7005,10 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
   const hit = inDir(projectDirOf(cwd, claudeDir));
   if (hit)
     return hit;
-  const projects = join13(claudeDir, "projects");
+  const projects = join14(claudeDir, "projects");
   try {
     for (const d of readdirSync2(projects)) {
-      const hit = inDir(join13(projects, d));
+      const hit = inDir(join14(projects, d));
       if (hit)
         return hit;
     }
@@ -6672,14 +7016,14 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
   return;
 }
 function readTranscript(path) {
-  if (!existsSync12(path))
+  if (!existsSync14(path))
     return;
-  const dir = join13(path.replace(/\.jsonl$/, ""), "subagents");
+  const dir = join14(path.replace(/\.jsonl$/, ""), "subagents");
   let subagents = [];
   try {
     subagents = readdirSync2(dir).filter((f) => f.endsWith(".jsonl")).map((f) => {
-      const meta = readJson(join13(dir, f.replace(/\.jsonl$/, ".meta.json")), undefined);
-      return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readJsonl(join13(dir, f)) };
+      const meta = readJson(join14(dir, f.replace(/\.jsonl$/, ".meta.json")), undefined);
+      return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readJsonl(join14(dir, f)) };
     });
   } catch {}
   return summarize(readJsonl(path), subagents);
@@ -6788,6 +7132,11 @@ function addOnce(list, v) {
 
 // src/cli/commands/trace.ts
 var prNumber = (url) => Number(url.match(/\/pull\/(\d+)$/)?.[1]);
+function folderOf(s) {
+  if (s.t3)
+    return s.t3.cwd ?? s.repo;
+  return s.label ? join15(s.repo, ".claude", "worktrees", s.label) : s.repo;
+}
 function resolvePr(want, w) {
   const urls = new Set([
     ...Object.keys(w.runs),
@@ -6820,9 +7169,9 @@ function buildTrace(want, w) {
   }
   entries.sort(([, a], [, b]) => a.startedAt - b.startedAt);
   const agents = entries.map(([name, s]) => {
-    const cwd = s.label ? join14(s.repo, ".claude", "worktrees", s.label) : s.repo;
+    const cwd = folderOf(s);
     const ev = s.id ? w.events.find((e) => e.session_id?.startsWith(s.id)) : undefined;
-    const sessionId = s.sessionId ?? ev?.session_id;
+    const sessionId = s.sessionId ?? ev?.claude_session ?? ev?.session_id;
     const t = sessionId || s.id ? w.transcript(sessionId ?? s.id, cwd, s.transcript ?? ev?.transcript_path) : {};
     return {
       name,
@@ -6833,6 +7182,7 @@ function buildTrace(want, w) {
       transcript: t.path,
       cwd,
       merged: s.merged ? true : undefined,
+      link: s.t3?.link,
       reports: [],
       summary: t.summary
     };
@@ -6910,6 +7260,8 @@ function formatTrace(t, opts = {}) {
     const span = s?.start && s.end ? Date.parse(s.end) - Date.parse(s.start) : undefined;
     out.push(`${import_picocolors.default.bold(a.task)}  ${import_picocolors.default.cyan(a.name)}  ${time(a.startedAt)}${span !== undefined ? ` \xB7 ${duration(span)}` : ""}${s?.costUsd !== undefined ? ` \xB7 $${s.costUsd.toFixed(2)}` : ""}`);
     out.push(import_picocolors.default.dim(`  session ${a.sessionId ?? "?"}`));
+    if (a.link)
+      out.push(import_picocolors.default.dim(`  T3 ${a.link}`));
     out.push(import_picocolors.default.dim(`  transcript ${a.transcript ?? "not found (Claude Code may have cleaned it up)"}`));
     if (s) {
       out.push(`  requests ${s.requests} \xB7 prompts ${s.prompts}${s.models.length ? ` \xB7 ${s.models.join(", ")}` : ""}`, `  tokens in ${n(s.tokens.input)} \xB7 out ${n(s.tokens.output)} \xB7 cache read ${n(s.tokens.cacheRead)} \xB7 cache write ${n(s.tokens.cacheWrite)}`);
@@ -6947,7 +7299,7 @@ async function trace(args) {
     spawned: readJson(PATHS.spawned, {}),
     events: readEvents(),
     transcript: (id, cwd, known) => {
-      const path = known && existsSync13(known) ? known : findTranscript(id, cwd);
+      const path = known && existsSync15(known) ? known : findTranscript(id, cwd);
       return { path, summary: path ? readTranscript(path) : undefined };
     }
   });
@@ -6971,18 +7323,22 @@ async function runHook() {
   if (input.agent_id)
     return;
   if (input.hook_event_name === "UserPromptSubmit") {
-    const name = await nameSession(input, async () => (await listAgents()).map((a) => a.name));
+    const name = await nameSession(input, async () => (await listClaudeSessions()).map((a) => a.name));
     if (name)
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: name } }));
     return;
   }
+  const thread = await threadOf(input.session_id);
   if (input.hook_event_name === "PermissionRequest")
-    return relayPicker(input);
+    return relayPicker(input, thread);
+  if (thread && input.hook_event_name === "SessionEnd")
+    return;
   const ev = {
     ts: Date.now(),
     event: input.hook_event_name,
     type: input.notification_type ?? input.reason ?? input.tool_name,
-    session_id: input.session_id,
+    session_id: thread ?? input.session_id,
+    claude_session: thread && input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
     last: trim(input.last_assistant_message, 3000, 1500),
@@ -6993,7 +7349,15 @@ async function runHook() {
     ev.message = trim(JSON.stringify(Object.keys(input)), 500);
   appendEvent(ev);
 }
-async function relayPicker(input) {
+async function threadOf(sessionId) {
+  const agent = threadAgent(readJson(PATHS.spawned, {}), process.env.T3CODE_THREAD_ID);
+  if (!agent || agent.sessionId === sessionId)
+    return agent?.id;
+  const row = (await listClaudeSessions().catch(() => [])).find((r) => r.sessionId === sessionId);
+  return row && isThreadsOwn(row, agent) ? agent.id : undefined;
+}
+async function relayPicker(input, thread) {
+  const sessionId = thread ?? input.session_id;
   const questions = input.tool_input?.questions;
   if (input.tool_name !== "AskUserQuestion" || !Array.isArray(questions))
     return;
@@ -7001,13 +7365,14 @@ async function relayPicker(input) {
     ts: Date.now(),
     event: "PermissionRequest",
     type: input.tool_name,
-    session_id: input.session_id,
+    session_id: sessionId,
+    claude_session: thread && input.session_id,
     cwd: input.cwd,
     message: trim(questions.map((q) => q?.question).join(" \xB7 "), 500),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode
   });
-  const reply = await askDaemon(PATHS.socket, "picker", { sessionId: input.session_id, cwd: input.cwd, questions }, PICKER_WAIT_MS).catch(() => {
+  const reply = await askDaemon(PATHS.socket, "picker", { sessionId, cwd: input.cwd, questions }, PICKER_WAIT_MS).catch(() => {
     return;
   });
   if (!reply?.answers)
@@ -7034,8 +7399,8 @@ function trim(s, n, end = 0) {
 
 // src/cli/setup.ts
 import { chmodSync as chmodSync2, mkdirSync as mkdirSync4, writeFileSync as writeFileSync4 } from "fs";
-import { homedir as homedir6 } from "os";
-import { join as join15 } from "path";
+import { homedir as homedir7 } from "os";
+import { join as join16 } from "path";
 
 // node_modules/@clack/core/dist/index.mjs
 import { styleText } from "util";
@@ -8425,7 +8790,7 @@ async function general(c) {
   const roots = await answer(text({
     message: "Folders that hold your repos",
     placeholder: "~/Repositories, ~/work",
-    initialValue: c.repoRoots.map((r) => r.replace(homedir6(), "~")).join(", "),
+    initialValue: c.repoRoots.map((r) => r.replace(homedir7(), "~")).join(", "),
     validate: (v) => list(v ?? "").length ? undefined : "At least one folder"
   }));
   c.repoRoots = list(roots).map(expandHome);
@@ -8729,9 +9094,9 @@ async function pairTelegram(tg, username, workspace) {
   throw new Error(`No message reached @${username}; run \`remy setup ${workspace}\` again.`);
 }
 function installShim() {
-  const bin = join15(homedir6(), ".local", "bin");
+  const bin = join16(homedir7(), ".local", "bin");
   mkdirSync4(bin, { recursive: true });
-  const shim = join15(bin, "remy");
+  const shim = join16(bin, "remy");
   writeFileSync4(shim, `#!/bin/sh
 # Installed by \`remy setup\`. Uses the installed remy plugin, falling back to the copy setup ran from.
 root=$(bun -e 'try{const p=require(process.env.HOME+"/.claude/plugins/installed_plugins.json").plugins["remy@remy"];console.log(p?.[p.length-1]?.installPath??"")}catch{}')
@@ -8759,6 +9124,7 @@ var HELP = formatHelp("remy \u2014 a coordinator for your Claude Code sessions, 
     "resume <name>",
     "Carry on an agent's own session in the background, stopping it first if it's stuck; keeps its history and worktree"
   ],
+  ["send <name> <message\u2026>", "Message an agent that runs in T3 Code: its next turn, or the answer to its question"],
   [
     "factory [--json] | factory start <pr> | factory retry <pr> | factory check [repo]",
     "Where each PR stands in its factory pipeline; start runs one no session of yours is on; retry runs a held step again; check validates a repo's .remy/factory.ts"
@@ -8779,6 +9145,7 @@ var COMMANDS = {
   changes: () => changes(),
   spawn,
   resume: resume2,
+  send: send2,
   factory,
   report,
   trace,

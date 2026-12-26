@@ -93,7 +93,7 @@ export type Run = {
     startedAt: number;
     /** For the resolver: the head and base tip (`tips`) it started on, which its `pass` covers. */
     tips?: string;
-  } & Pick<SpawnResult, "model" | "effort">;
+  } & Pick<SpawnResult, "model" | "effort" | "link">;
   /** Agents the run started before its current one, which may still work on the PR (one that timed out, say). */
   earlier?: { name: string; id?: string }[];
   reports: Report[];
@@ -162,8 +162,12 @@ export type Env = {
   deploy(sha: string, env: Environment, run: Run): Promise<{ ok: boolean; out: string }>;
   /** Whether another step agent may start now: fewer than the most at once, and no usage-limit back-off. */
   canStartAgent(): boolean;
-  spawn(run: Run, step: AgentStep, prompt: string): Promise<Pick<SpawnResult, "name" | "id" | "model" | "effort">>;
-  /** idle, busy or waiting; undefined once the session is gone. */
+  spawn(
+    run: Run,
+    step: AgentStep,
+    prompt: string,
+  ): Promise<Pick<SpawnResult, "name" | "id" | "model" | "effort" | "link">>;
+  /** A session's status (`SessionRef`); undefined once the session is gone. */
   agentStatus(agent: { name: string; id?: string }): Promise<string | undefined>;
   close(agent: { name: string; id?: string }): Promise<void>;
   reports(): Report[];
@@ -496,11 +500,14 @@ async function start(run: Run, env: Env, step: AgentStep, prompt: string) {
   run.agent = { ...agent, startedAt: env.now() };
 }
 
+/** Whether an agent with this status may still report: `unreachable` is T3 not answering, which says nothing of it. */
+const mayWork = (status: string | undefined) => status === "busy" || status === "waiting" || status === "unreachable";
+
 /** The run's earlier agents that still work on the PR: busy or waiting. Ones that are gone are forgotten. */
 async function stillWorking(run: Run, env: Env) {
   const seen = await Promise.all((run.earlier ?? []).map(async (a) => ({ a, status: await env.agentStatus(a) })));
   run.earlier = seen.filter((x) => x.status !== undefined).map((x) => x.a);
-  return seen.filter((x) => x.status === "busy" || x.status === "waiting").map((x) => x.a.name);
+  return seen.filter((x) => mayWork(x.status)).map((x) => x.a.name);
 }
 
 /** The newest pass or fix each agent step reported in this run. */
@@ -690,12 +697,13 @@ async function reportOf(run: Run, step: AgentStep, env: Env): Promise<Report | u
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;
-    if (status === "busy" || status === "waiting") {
+    const where = agent.link ? `: ${agent.link}` : "";
+    if (mayWork(status)) {
       if (now - agent.startedAt > minutes * 60_000)
-        hold(run, now, `${step.name} (${agent.name}) has worked for over ${minutes} min without reporting`);
+        hold(run, now, `${step.name} (${agent.name}) has worked for over ${minutes} min without reporting${where}`);
       // A report may land just after the agent stops, and a new agent may not be listed yet.
     } else if (now - agent.startedAt > GRACE_MS)
-      hold(run, now, `${step.name} (${agent.name}) stopped without reporting`);
+      hold(run, now, `${step.name} (${agent.name}) stopped without reporting${where}`);
     return undefined;
   }
   // `advance` closes the agent now that the run has let go of it.

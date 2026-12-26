@@ -14,7 +14,7 @@ import { isActive, type Run } from "../../extensions/factory/pipeline";
 import type { Config } from "../../sdk/config";
 import { type Factory, lowerLevel } from "../../sdk/factory";
 import { githubRepoOf } from "../../sessions/git";
-import { type Spawned, spawnedEntry } from "../../sessions/spawned";
+import { type Spawned, spawnedEntry, threadAgent } from "../../sessions/spawned";
 import { readJson } from "../../shared/json-file";
 import { PATHS } from "../../shared/paths";
 import { parse } from "../args";
@@ -166,7 +166,9 @@ export async function report(args: string[]) {
     throw new Error(usage);
   // What the reporting agent ran on, from its spawn record, so a verdict shows the model and effort behind it.
   const session = process.env.CLAUDE_CODE_SESSION_ID;
-  const spawn = session ? spawnedEntry(readJson<Spawned>(PATHS.spawned, {}), "", session) : undefined;
+  const spawned = readJson<Spawned>(PATHS.spawned, {});
+  const spawn =
+    threadAgent(spawned, process.env.T3CODE_THREAD_ID) ?? (session ? spawnedEntry(spawned, "", session) : undefined);
   appendReport({
     pr: values.pr!,
     step,

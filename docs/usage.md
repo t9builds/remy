@@ -118,6 +118,7 @@ Only your own mentions and reactions count, so teammates sharing the Slack app d
 | `remy queue` | The waiting list |
 | `remy spawn --repo <repo> <task>` | Start an agent |
 | `remy resume <name>` | Carry on a stopped or stuck agent |
+| `remy send <name> <message>` | Message an agent that runs in [T3 Code](t3.md) |
 | `remy changes` | What changed in the sessions since it last ran |
 | `remy doctor` | Check the setup, tokens, daemon and extensions |
 | `remy daemon`, `remy daemon stop` | Run the daemon in the foreground, stop it |

@@ -21,7 +21,7 @@ export function formatTable(s: Snapshot, paint: Paint = PLAIN): string {
       const where = x.repo ? `${x.repo}${x.branch ? `@${x.branch}` : ""}` : x.cwd;
       const pr = x.pr ? ` · PR ${prLabel(x.pr, paint)} ${paint.dim(x.pr.url)}` : "";
       const about = x.about ? paint.dim(` — ${aboutOf(x.about, 80)}`) : "";
-      return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}]`)} ${where}${pr}${about}`;
+      return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${x.kind === "t3" ? ", T3" : ""}]`)} ${where}${pr}${about}`;
     })
     .join("\n");
 }
@@ -45,6 +45,8 @@ function ago(ms: number) {
 /** One session in detail: what `--json` holds that a coordinator usually needs, with long text cut short. */
 export function formatSession(x: SessionView, now = Date.now(), paint: Paint = PLAIN): string {
   const lines = [formatTable({ takenAt: now, sessions: [{ ...x, about: undefined }] }, paint), `  folder: ${x.cwd}`];
+  if (x.link) lines.push(`  T3: ${x.link}`);
+  if (x.error) lines.push(`  failed: ${aboutOf(x.error, 300)}`);
   if (x.about) lines.push(`  about: ${aboutOf(x.about, 300)}`);
   if (x.pr) {
     lines.push(`  PR title: ${x.pr.title}`);

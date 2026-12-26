@@ -24,6 +24,8 @@ type TraceAgent = {
   transcript?: string;
   cwd: string;
   merged?: boolean;
+  /** Where to open it in T3, for an agent that runs there. */
+  link?: string;
   /** The PR's factory run is waiting on this agent's step: it has no report yet because it is still working. */
   working?: boolean;
   /** What it reported with `remy report`. */
@@ -49,6 +51,12 @@ export type TraceWorld = {
 };
 
 const prNumber = (url: string) => Number(url.match(/\/pull\/(\d+)$/)?.[1]);
+
+/** The folder an agent started in: its worktree, which T3 makes elsewhere than Claude Code, else the repo. */
+function folderOf(s: Spawned[string]) {
+  if (s.t3) return s.t3.cwd ?? s.repo;
+  return s.label ? join(s.repo, ".claude", "worktrees", s.label) : s.repo;
+}
 
 /** The PR `want` names: its URL, or `#123` / `123` when only one PR Remy knows has that number. */
 function resolvePr(want: string, w: TraceWorld): string | undefined {
@@ -87,9 +95,9 @@ export function buildTrace(want: string, w: TraceWorld): Trace {
   entries.sort(([, a], [, b]) => a.startedAt - b.startedAt);
 
   const agents: TraceAgent[] = entries.map(([name, s]) => {
-    const cwd = s.label ? join(s.repo, ".claude", "worktrees", s.label) : s.repo;
+    const cwd = folderOf(s);
     const ev = s.id ? w.events.find((e) => e.session_id?.startsWith(s.id!)) : undefined;
-    const sessionId = s.sessionId ?? ev?.session_id;
+    const sessionId = s.sessionId ?? ev?.claude_session ?? ev?.session_id;
     const t = sessionId || s.id ? w.transcript((sessionId ?? s.id)!, cwd, s.transcript ?? ev?.transcript_path) : {};
     return {
       name,
@@ -100,6 +108,7 @@ export function buildTrace(want: string, w: TraceWorld): Trace {
       transcript: t.path,
       cwd,
       merged: s.merged ? true : undefined,
+      link: s.t3?.link,
       reports: [],
       summary: t.summary,
     };
@@ -203,6 +212,7 @@ export function formatTrace(t: Trace, opts: { calls?: boolean } = {}) {
       }`,
     );
     out.push(pc.dim(`  session ${a.sessionId ?? "?"}`));
+    if (a.link) out.push(pc.dim(`  T3 ${a.link}`));
     out.push(pc.dim(`  transcript ${a.transcript ?? "not found (Claude Code may have cleaned it up)"}`));
     if (s) {
       out.push(

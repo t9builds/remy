@@ -1,13 +1,14 @@
 /**
  * Built-in: once an agent Remy started has its PR merged, close it and say so. `close` removes the session and its
- * worktree, or stops it and keeps a worktree that still has work in it. Waits while the agent is mid-turn, and leaves
- * sessions you started yourself alone.
+ * worktree, or stops it and keeps a worktree that still has work in it. Waits while the agent is mid-turn, or T3 doesn't
+ * say whether it is, and leaves sessions you started yourself alone.
  */
 
 import type { Remy, SessionRef } from "../sdk/extension";
 import { formatNotice } from "../shared/notices";
 
-export const shouldClose = (s: SessionRef) => s.spawned && s.pr?.state === "MERGED" && s.status !== "busy";
+export const shouldClose = (s: SessionRef) =>
+  s.spawned && s.pr?.state === "MERGED" && s.status !== "busy" && s.status !== "unreachable";
 
 export default function mergedCleanup(remy: Remy) {
   const closing = new Set<string>();

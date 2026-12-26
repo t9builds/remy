@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import type { Pr } from "../sdk/extension";
 import { readJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
+import { sendToThread } from "../t3/threads";
 import { type AgentRow, listAgents } from "./agents";
 import { type RemyEvent, readEvents } from "./events";
 import { gitInfo, prInfo } from "./git";
@@ -64,6 +65,7 @@ export type Candidate = {
  * (not closed, its PR neither merged nor closed) when its process is gone mid-task, or when it has waited on a
  * permission prompt for `STUCK_MS`. A process that is gone with the agent done, or stopped by someone, stays so.
  * An agent whose folder is gone was abandoned (its worktree removed), so `remy start` leaves it; `remy resume` still works.
+ * An agent in T3 is left alone too: T3 keeps its thread, and one whose turn was cut off is on the waiting list.
  * Factory agents are left to the factory, which holds their run and starts a new agent on `remy factory retry`.
  */
 export function resumeReason(c: Candidate, now: number): string | undefined {
@@ -147,7 +149,7 @@ const runSync: Run = (cmd, opts) => {
 export function resumable(rows: AgentRow[], spawned: Spawned, name: string): AgentRow {
   const row = rowOf(rows, name, spawned[name]);
   if (!row) throw new Error(`no session "${name}"; \`remy status\` lists them`);
-  if (row.kind !== "background")
+  if (row.kind !== "background" && row.kind !== "t3")
     throw new Error(`${name} runs in a terminal, not in the background: continue it there`);
   // By session id, so a renamed session keeps its guards (the record is keyed by the name Remy gave it).
   const spawn = spawnedEntry(spawned, row.name, row.sessionId);
@@ -156,12 +158,24 @@ export function resumable(rows: AgentRow[], spawned: Spawned, name: string): Age
     throw new Error(
       `${name} is the factory's ${spawn.role} agent; \`remy factory retry ${spawn.pr}\` runs its step again`,
     );
+  if (row.kind === "t3") checkThreadResumes(row);
   return row;
+}
+
+/** A message to a thread that works or asks would queue behind the turn, or count as the answer. */
+function checkThreadResumes(row: AgentRow) {
+  if (row.status === "busy") throw new Error(`${row.name} is working: ${row.link}`);
+  if (row.status === "waiting")
+    throw new Error(
+      `${row.name} waits for an answer; \`remy send ${row.name} "<answer>"\` gives it, or T3: ${row.link}`,
+    );
+  if (row.status === "unreachable") throw new Error("T3 doesn't answer; start its server first");
 }
 
 /** What `resumeSession` reaches the machine through; tests fake it. */
 export type ResumeWorld = {
   run: Run;
+  sendToThread: (id: string, text: string) => Promise<void>;
   agents: () => Promise<AgentRow[]>;
   spawned: () => Spawned;
   sleep: (ms: number) => Promise<unknown>;
@@ -172,6 +186,7 @@ export type ResumeWorld = {
 
 const realWorld: ResumeWorld = {
   run: runSync,
+  sendToThread: (id, text) => sendToThread(id, text),
   agents: () => listAgents(true),
   spawned: () => readJson<Spawned>(PATHS.spawned, {}),
   sleep: (ms) => Bun.sleep(ms),
@@ -181,12 +196,17 @@ const realWorld: ResumeWorld = {
 
 /**
  * Resume the background session `name`: stop its process if it still runs (stuck on a permission prompt, say), then
- * continue the same session with a prompt to carry on. Returns what Claude Code printed.
+ * continue the same session with a prompt to carry on. Returns what Claude Code printed. An agent in T3 gets the
+ * prompt as its thread's next message.
  */
 export async function resumeSession(name: string, why = "the user asked for it", world: Partial<ResumeWorld> = {}) {
   const w = { ...realWorld, ...world };
   const run = w.run;
   const row = resumable(await w.agents(), w.spawned(), name);
+  if (row.kind === "t3") {
+    await w.sendToThread(row.sessionId, resumePrompt(why));
+    return { name, sessionId: row.sessionId, stopped: false, output: `T3 thread ${row.link}` };
+  }
   if (row.pid) {
     const stop = run(["claude", "stop", row.id ?? row.sessionId.slice(0, 8)]);
     if (!stop.ok) throw new Error(`couldn't stop ${name}: ${stop.out}`);

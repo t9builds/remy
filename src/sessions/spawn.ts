@@ -1,14 +1,20 @@
-/** Starting a background agent in a repo, in its own worktree by default, with a free nickname. */
+/**
+ * Starting an agent in a repo, in its own worktree by default, with a free nickname: a `claude --bg` session, or a T3
+ * Code thread when `t3` in the config says so (ADR-0025).
+ */
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { configModels, loadConfig } from "../config/config";
 import { resolveRepo } from "../config/repos";
+import type { Config } from "../sdk/config";
 import type { SpawnResult } from "../sdk/extension";
-import type { SessionModels } from "../sdk/factory";
+import type { SessionModel, SessionModels } from "../sdk/factory";
 import { readJson, writeJson } from "../shared/json-file";
 import { modelArgs, sessionModel } from "../shared/models";
 import { PATHS } from "../shared/paths";
+import { startThread } from "../t3/threads";
 import { listAgents } from "./agents";
+import { hasBranch, worktreeBase, worktreeBranch } from "./git";
 import { type Nicknames, pickNickname, takenNames } from "./nicknames";
 import type { Spawned } from "./spawned";
 
@@ -23,6 +29,7 @@ const SESSION_ENV = new Set([
   "CLAUDE_CODE_SESSION_ATTENDED",
   "CLAUDE_CODE_MESSAGING_SOCKET",
   "CLAUDE_CODE_MESSAGING_TOKEN",
+  "T3CODE_THREAD_ID",
 ]);
 
 /**
@@ -69,6 +76,64 @@ Decide what you can decide yourself and carry on; don't stop to ask what isn't t
 /** A factory step agent reports through `remy report`, not its turns, so only other agents get `TURN_REPORT`. */
 export const turnReportArgs = (role: string | undefined) => (role ? [] : ["--append-system-prompt", TURN_REPORT]);
 
+/** Whether new agents start as T3 Code threads. */
+export const startsInT3 = (config: Pick<Config, "t3">) => !!config.t3 && config.t3.enabled !== false;
+
+/**
+ * Refuses to start an agent in T3 with rights other than those asked for: T3's command only starts threads with full
+ * access, so the config has to say that is meant, and a mode asked for this one agent can't be had.
+ */
+export function checkT3Access(config: Pick<Config, "t3">, mode: string | undefined) {
+  if (config.t3?.fullAccess !== true)
+    throw new Error(
+      'T3 starts every agent with full access (no permission checks). Set "t3": { "fullAccess": true } to allow that, or "enabled": false to start agents with `claude --bg`',
+    );
+  if (mode && mode !== "bypassPermissions")
+    throw new Error(
+      `T3 can't start an agent in permission mode "${mode}": its command only starts them with full access`,
+    );
+}
+
+/** T3's command takes no system prompt, so what `turnReportArgs` puts there ends the agent's first message instead. */
+export const t3Prompt = (prompt: string, role: string | undefined) =>
+  role ? prompt : `${prompt}\n\n---\nHow to end your turns, this one and every later one:\n${TURN_REPORT}`;
+
+/** What starting an agent takes, however it runs. */
+type Start = {
+  cwd: string;
+  name: string;
+  label: string;
+  prompt: string;
+  role?: string;
+  /** The permission mode asked for this agent, over `spawnPermissionMode`. */
+  mode?: string;
+  worktree: boolean;
+  config: Config;
+} & Required<SessionModel>;
+
+/** What a started agent is recorded with, besides what every agent is. */
+type Started = Pick<Spawned[string], "id" | "t3"> & { output: string };
+
+function startBackground(s: Start): Started {
+  const cmd = ["claude", "--bg", "-n", s.name, "--permission-mode", s.mode ?? s.config.spawnPermissionMode];
+  if (s.worktree) cmd.push("-w", s.label);
+  cmd.push(...modelArgs(s), ...remyDirArgs(), ...turnReportArgs(s.role), s.prompt);
+  const r = Bun.spawnSync(cmd, { cwd: s.cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
+  const output = (r.stdout.toString() + r.stderr.toString()).trim();
+  if (r.exitCode !== 0) throw new Error(`claude --bg failed (${r.exitCode}): ${output}`);
+  return { id: output.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1], output };
+}
+
+async function startInT3(s: Start): Promise<Started> {
+  checkT3Access(s.config, s.mode);
+  // T3 lists threads by title, where a kitchen name alone says nothing.
+  const title = `${s.name} · ${s.label}`;
+  const worktree = s.worktree ? { base: await worktreeBase(s.cwd), branch: worktreeBranch(s.label) } : undefined;
+  const { model, effort, cwd: repo } = s;
+  const thread = await startThread({ repo, title, prompt: t3Prompt(s.prompt, s.role), model, effort, worktree });
+  return { id: thread.id, t3: { title, link: thread.link, cwd: thread.cwd }, output: `T3 thread ${thread.id}` };
+}
+
 /**
  * `slack`: the Slack thread a task came from, where the agent then reports; `taskText` is what `{task}` in
  * `spawnTemplate` becomes when it isn't `task` itself (for a Slack task, the thread; `task` is the coordinator's brief).
@@ -100,18 +165,17 @@ export async function spawnAgent(opts: {
   // The session goes by its kitchen name; the worktree (and its branch) by what it's for.
   let label = slug(`${basename(cwd)}-${opts.task.split(/\s+/).slice(0, 4).join(" ")}`);
   const base = label;
-  for (let i = 2; existsSync(join(cwd, ".claude", "worktrees", label)); i++) label = `${base}-${i}`;
+  const inT3 = startsInT3(config);
+  // T3 keeps its worktrees elsewhere, but the branch would collide.
+  const used = (l: string) =>
+    existsSync(join(cwd, ".claude", "worktrees", l)) || (inT3 && hasBranch(cwd, worktreeBranch(l)));
+  for (let i = 2; used(label); i++) label = `${base}-${i}`;
 
   const prompt = opts.prompt ?? config.spawnTemplate.replaceAll("{task}", opts.taskText ?? opts.task);
   const worktree = opts.worktree ?? config.spawnWorktree;
-  const cmd = ["claude", "--bg", "-n", name, "--permission-mode", opts.permissionMode ?? config.spawnPermissionMode];
-  if (worktree) cmd.push("-w", label);
-  cmd.push(...modelArgs({ model, effort }), ...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
-
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
-  const out = (r.stdout.toString() + r.stderr.toString()).trim();
-  if (r.exitCode !== 0) throw new Error(`claude --bg failed (${r.exitCode}): ${out}`);
-  const id = out.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1];
+  const { role, permissionMode: mode } = opts;
+  const s: Start = { cwd, name, label, prompt, role, mode, worktree, config, model, effort };
+  const { id, t3, output } = inT3 ? await startInT3(s) : startBackground(s);
 
   const spawned = readJson<Spawned>(PATHS.spawned, {});
   spawned[name] = {
@@ -125,7 +189,8 @@ export async function spawnAgent(opts: {
     pr: opts.pr,
     model,
     effort,
+    t3,
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output: out, model, effort };
+  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link };
 }
