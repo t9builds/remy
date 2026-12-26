@@ -536,8 +536,10 @@ async function held(run: Run, f: Factory, env: Env, now: number): Promise<boolea
  * Before the pipeline's merge it counts only while the PR is open (or can't be looked up): on a merged or closed one
  * there is nothing left to fix or merge. A report names the PR's head when it was made, not the commit the agent read,
  * so a `pass` counts only on the commit the run checks: on another it could vouch for commits nobody reviewed. A
- * `fail` or `fixed` counts on any head, since the agent may have pushed and neither lets an unreviewed commit merge.
- * After the merge the agent checks what was deployed, so neither matters. Otherwise the run stays held for the user.
+ * `fail` or `fixed` counts on any head, as in time, since the agent may have pushed. A `fixed` gets a fresh check of the
+ * new head only with `repeat: "until-clean"`; on another step it vouches for the head it names, as it does in time.
+ * After the merge the agent checks what was deployed, so the head doesn't matter. Otherwise the run stays held for the
+ * user.
  */
 async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
   const step = f.steps[run.step];

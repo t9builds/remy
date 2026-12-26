@@ -1586,6 +1586,22 @@ describe("a verdict that lands after the run stopped waiting for it", () => {
     expect(w.merges).toEqual([]);
   });
 
+  test("without until-clean, a late fixed vouches for the head it names, someone's push included, as in time", async () => {
+    const f = defineFactory({ steps: [agent("review", { skill: "/review" }), gate("merge"), action("merge")] });
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env, f);
+    w.t += 61 * 60_000;
+    await go(run, env, f);
+    expect(run.reason).toBe("review (agent1) has worked for over 60 min without reporting");
+    // Someone pushes while the agent works, so its report names their commit.
+    w.pr = { ...w.pr, head: "ccc" };
+    w.report("fixed", "renamed it");
+    await go(run, env, f);
+    expect(w.merges).toEqual(["ccc squash"]);
+    expect(w.spawned).toHaveLength(1);
+  });
+
   test("a late pass on the run's commit is taken after the PR moved on, and the new head is reviewed", async () => {
     const { w, env, run } = await timedOut();
     w.report("pass");
