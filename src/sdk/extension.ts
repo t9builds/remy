@@ -13,6 +13,7 @@
  * ```
  */
 import type { Config } from "./config";
+import type { Effort, SessionModels } from "./factory";
 
 export type Ci = "pass" | "fail" | "pending" | "none";
 
@@ -30,7 +31,17 @@ export type Pr = {
 };
 
 /** A started agent: its name, its worktree label, the session id `claude --bg` printed, and its folder. */
-export type SpawnResult = { name: string; label: string; id?: string; cwd: string; worktree: boolean; output: string };
+export type SpawnResult = {
+  name: string;
+  label: string;
+  id?: string;
+  cwd: string;
+  worktree: boolean;
+  output: string;
+  /** What the agent runs on (`claude --model`, `--effort`), from its step's `models`. */
+  model?: string;
+  effort?: Effort;
+};
 
 /** A Claude Code session as extensions see it. */
 /** A repo in `extensions.repos` that was found on disk: its name and its checkout. */
@@ -188,6 +199,8 @@ export interface Remy {
   /**
    * Start a background agent, as `remy spawn` does. `prompt` replaces `spawnTemplate` with a whole prompt of your own;
    * `role` marks an agent that reports through `remy report` rather than its own PR, and keeps it off the waiting list.
+   * `step` picks its model and effort (default "implement"): `models` (a repo's own, say) over yours in `config.models`,
+   * over Remy's defaults.
    */
   spawn(opts: {
     repo: string;
@@ -198,6 +211,8 @@ export interface Remy {
     prompt?: string;
     role?: string;
     pr?: string;
+    step?: string;
+    models?: SessionModels;
   }): Promise<SpawnResult>;
   /**
    * Close a session: `claude rm` (session and worktree), or `claude stop` when the worktree has work left. Returns

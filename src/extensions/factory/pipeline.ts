@@ -10,7 +10,7 @@
  * Pure apart from `env`, so every path is tested with a fake world (pipeline.test.ts).
  */
 
-import type { Ci } from "../../sdk/extension";
+import type { Ci, SpawnResult } from "../../sdk/extension";
 import {
   type AgentStep,
   atLeast,
@@ -35,10 +35,12 @@ export type Report = {
   step: string;
   verdict?: "pass" | "fail" | "fixed";
   summary?: string;
-  /** The PR's head when the agent reported: the commit its verdict covers. */
+  /** The PR's head when the agent reported. It can be newer than the commit the agent read. */
   head?: string;
-  /** The session that reported, so its transcript can be found (`remy trace`). */
+  /** The session that reported, so its transcript can be found (`remy trace`), and what it ran on. */
   session?: string;
+  model?: string;
+  effort?: string;
   kind?: "retry" | "start";
   /** For a start: the PR and where it runs, as `remy factory start` resolved them. */
   start?: Pick<Run, "number" | "title" | "repo" | "repoDir" | "branch" | "workspace">;
@@ -78,13 +80,14 @@ export type Run = {
   stepSince: number;
   /** When GitHub's answer on whether the PR merges cleanly turned UNKNOWN, while it still is (see `unknownWait`). */
   unknownSince?: number;
+  /** The agent at work on the run, and what it runs on (`claude --model`, `--effort`). */
   agent?: {
     name: string;
     id?: string;
     startedAt: number;
     /** For the resolver: the head and base tip (`tips`) it started on, which its `pass` covers. */
     tips?: string;
-  };
+  } & Pick<SpawnResult, "model" | "effort">;
   /** Agents the run started before its current one, which may still work on the PR (one that timed out, say). */
   earlier?: { name: string; id?: string }[];
   reports: Report[];
@@ -153,7 +156,7 @@ export type Env = {
   deploy(sha: string, env: Environment, run: Run): Promise<{ ok: boolean; out: string }>;
   /** Whether another step agent may start now: fewer than the most at once, and no usage-limit back-off. */
   canStartAgent(): boolean;
-  spawn(run: Run, step: AgentStep, prompt: string): Promise<{ name: string; id?: string }>;
+  spawn(run: Run, step: AgentStep, prompt: string): Promise<Pick<SpawnResult, "name" | "id" | "model" | "effort">>;
   /** idle, busy or waiting; undefined once the session is gone. */
   agentStatus(agent: { name: string; id?: string }): Promise<string | undefined>;
   close(agent: { name: string; id?: string }): Promise<void>;
@@ -494,21 +497,12 @@ export async function advance(run: Run, f: Factory, autonomy: Level, env: Env): 
 }
 
 /** One move. True when the run went on to another step and may move again right away. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 37); don't add to it
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 34); don't add to it
 async function stepOnce(run: Run, f: Factory, autonomy: Level, env: Env): Promise<boolean> {
   const now = env.now();
   if (run.stage === "done") return false;
 
-  if (run.stage === "held") {
-    const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
-    if (retry && retry.at > run.since) {
-      run.urgent = false;
-      run.fixes = 0;
-      run.resolves = 0;
-      return next(run, now, run.step);
-    }
-    return mergedByHand(run, f, env);
-  }
+  if (run.stage === "held") return held(run, f, env, now);
 
   if (run.stage === "asking") {
     if (await mergedByHand(run, f, env)) return true;
@@ -560,6 +554,49 @@ async function stepOnce(run: Run, f: Factory, autonomy: Level, env: Env): Promis
   if (step.kind === "gate") return gateStep(run, step, f, env);
   return actionStep(run, step, f, env);
 }
+
+/** A held run waits for the user's retry, a merge by hand, or the late report of the agent it stopped waiting for. */
+async function held(run: Run, f: Factory, env: Env, now: number): Promise<boolean> {
+  const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
+  if (retry && retry.at > run.since) {
+    run.urgent = false;
+    run.fixes = 0;
+    run.resolves = 0;
+    return next(run, now, run.step);
+  }
+  if (await mergedByHand(run, f, env)) return true;
+  if (!(await lateVerdict(run, f, env))) return false;
+  // Back on the step with the same agent: `reportOf` takes the report as if it had come in time.
+  enter(run, "agent", now);
+  return true;
+}
+
+/**
+ * Whether the run is held because its agent hadn't reported (`reportOf`) and that agent's verdict has landed since.
+ * Before the pipeline's merge it counts only while the PR is open (or can't be looked up): on a merged or closed one
+ * there is nothing left to fix or merge. A report names the PR's head when it was made, not the commit the agent read,
+ * so a `pass` counts only on the commit the run checks: on another it could vouch for commits nobody reviewed. A
+ * `fail` or `fixed` counts on any head, as in time, since the agent may have pushed. A `fixed` gets a fresh check of the
+ * new head only with `repeat: "until-clean"`; on another step it vouches for the head it names, as it does in time.
+ * After the merge the agent checks what was deployed, so the head doesn't matter. Otherwise the run stays held for the
+ * user.
+ */
+async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
+  const step = f.steps[run.step];
+  const agent = run.agent;
+  if (step?.kind !== "agent" || !agent) return false;
+  const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
+  const report = silent ? agentReport(run, step, agent, env) : undefined;
+  if (!report) return false;
+  if (run.mergeSha) return true;
+  if (report.verdict === "pass" && report.head && report.head !== run.head) return false;
+  const d = await env.pr(run.pr);
+  return !d || d.state === "OPEN";
+}
+
+/** The newest verdict `agent` reported on `step` of this run. */
+const agentReport = (run: Run, step: AgentStep, agent: NonNullable<Run["agent"]>, env: Env) =>
+  env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
 
 /**
  * After an agent said it pushed fixes: wait for the new head and its CI. Undefined once it is green and the run is back
@@ -624,9 +661,7 @@ function verdictText(run: Pick<Run, "number" | "title" | "pr">, step: string, r:
 async function reportOf(run: Run, step: AgentStep, env: Env): Promise<Report | undefined> {
   const now = env.now();
   const agent = run.agent!;
-  const report = env
-    .reports()
-    .findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
+  const report = agentReport(run, step, agent, env);
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;

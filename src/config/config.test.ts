@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../sdk/config";
-import { compactEnv, compactPct, DEFAULTS, workspaceFor } from "./config";
+import { compactEnv, compactPct, configModels, DEFAULTS, workspaceFor } from "./config";
 
 const config = (workspaces: Config["workspaces"]): Config => ({ ...DEFAULTS, workspaces });
 const work = {
@@ -77,4 +77,13 @@ test("compactEnv sets the override unless the shell already has one", () => {
   expect(compactEnv(50, { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "70" })).toEqual({});
   expect(compactEnv(0, {})).toEqual({});
   expect(compactEnv("abc", {})).toEqual({});
+});
+
+test("models in config.json are checked where a session is started, and a mistake names the setting", () => {
+  expect(configModels(DEFAULTS)).toBeUndefined();
+  const models = { review: { model: "sonnet" }, default: { effort: "high" as const } };
+  expect(configModels({ ...DEFAULTS, models })).toEqual(models);
+  expect(() => configModels({ ...DEFAULTS, models: { review: { effort: "hgih" } } } as never)).toThrow(
+    "config.json: models.review.effort is one of low, medium, high, xhigh, max",
+  );
 });
