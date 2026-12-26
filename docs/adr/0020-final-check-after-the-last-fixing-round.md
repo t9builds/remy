@@ -22,4 +22,5 @@ So `maxRounds` now bounds the rounds that may push fixes, and one more round che
 ## Consequences
 
 - A step that keeps fixing costs one more agent before it holds.
+- This changes what `maxRounds` means in a repo's `.remy/factory.ts` (a breaking change of `sdk/`): an until-clean step may take one more agent than `maxRounds`.
 - A held run's reason says the final check also fixed, so the person knows the last fixes were checked once and still changed.

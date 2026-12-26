@@ -240,7 +240,9 @@ describe("the ADR-0004 pipeline", () => {
     expect(at(run)).toBe("agent:agent review");
     expect(w.spawned).toHaveLength(4);
     expect(w.spawned[2]!.prompt).toContain("round 3 of at most 3");
-    expect(w.spawned[3]!.prompt).toContain("the final check after 3 rounds of fixes");
+    expect(w.spawned[2]!.prompt).toContain("a fresh agent checks again");
+    expect(w.spawned[3]!.prompt).toContain("round 4, the final check after 3 rounds of fixes");
+    expect(w.spawned[3]!.prompt).not.toContain("a fresh agent checks again");
     expect(w.spawned[3]!.prompt).toContain("a person decides instead of another round");
   });
 
@@ -1247,6 +1249,23 @@ describe("conflicts with the base (ADR-0015)", () => {
       }
     });
 
+    test("a conflict flag the resolver found stale on the PR below doesn't hold up the one above", async () => {
+      const { w, env } = world();
+      const run = newRun();
+      w.runs = [run, { ...lowerRun(), upToDate: "lll..b1" }];
+      w.pr = detail({ ...STACKED, baseHead: "lll" });
+      w.prs.set(LOWER, detail({ mergeable: "UNKNOWN", head: "lll" }));
+      await pre(run, env);
+      expect(w.spawned).toEqual([]);
+      // The trunk moved under #8, so its conflict may be real.
+      w.prs.set(LOWER, detail({ ...CONFLICT, head: "lll", baseHead: "b2" }));
+      await pre(run, env);
+      expect(w.spawned).toEqual([]);
+      w.prs.set(LOWER, detail({ ...CONFLICT, head: "lll", baseHead: "b1" }));
+      await pre(run, env);
+      expect(steps(w)).toEqual(["resolve"]);
+    });
+
     test("after the PR below changes, the one above is checked again before it merges", async () => {
       const { w, env } = world();
       const run = newRun();
@@ -1338,7 +1357,7 @@ describe("conflicts with the base (ADR-0015)", () => {
       const { w, env, run } = await stalePass();
       expect(at(run, PRE)).toBe("agent:agent review");
       expect(steps(w)).toEqual(["resolve", "review"]);
-      expect(run.resolves).toBe(1);
+      expect(run.resolves).toBe(0);
       w.report("pass");
       await pre(run, env);
       expect(steps(w)).toEqual(["resolve", "review", "verify"]);
@@ -1366,6 +1385,123 @@ describe("conflicts with the base (ADR-0015)", () => {
       w.report("pass");
       await pre(run, env);
       expect(steps(w)).toEqual(["resolve", "review", "resolve"]);
+    });
+
+    test("a base or head that moves while the resolver works goes to another resolver", async () => {
+      for (const moved of [{ baseHead: "b2" }, { baseHead: "b1", head: "bbb" }]) {
+        const { w, env } = world();
+        const run = newRun();
+        w.pr = detail({ ...CONFLICT, baseHead: "b1" });
+        await pre(run, env);
+        w.pr = detail({ ...CONFLICT, ...moved });
+        w.report("pass", "up to date with b1");
+        await pre(run, env);
+        expect(steps(w)).toEqual(["resolve", "resolve"]);
+        expect(run.upToDate).toBe("aaa..b1");
+      }
+    });
+
+    test("with the base's tip unknown, a pass is never recorded, and the run holds after maxRounds resolutions", async () => {
+      const { w, env } = world();
+      const run = newRun();
+      w.pr = detail(CONFLICT);
+      await pre(run, env);
+      for (let i = 0; i < 3; i++) {
+        w.report("pass", "already up to date");
+        await pre(run, env);
+      }
+      expect(steps(w)).toEqual(["resolve", "resolve", "resolve"]);
+      expect(run.upToDate).toBeUndefined();
+      expect(run.stage).toBe("held");
+      expect(run.reason).toBe("conflicts with `main` (after 3 resolutions)");
+    });
+
+    test("the merge holds on it, and nothing is merged", async () => {
+      const { w, env } = world();
+      const run = { ...newRun(), step: 3, upToDate: "aaa..b1" };
+      w.pr = detail({ ...CONFLICT, baseHead: "b1" });
+      await pre(run, env);
+      expect(run.stage).toBe("held");
+      expect(run.reason).toBe("merge: it conflicts with `main`");
+      expect(w.merges).toEqual([]);
+      expect(w.spawned).toEqual([]);
+    });
+
+    test("a review that fixes 3 times on a PR flagged throughout still gets its final check", async () => {
+      const { w, env, run } = await stalePass();
+      for (const head of ["bbb", "ccc", "ddd"]) {
+        w.report("fixed", `fixed for ${head}`);
+        w.pr = detail({ ...CONFLICT, head, baseHead: "b1" });
+        await pre(run, env);
+        await pre(run, env);
+        expect(w.spawned.at(-1)!.step).toBe("resolve");
+        w.report("pass", "already up to date");
+        await pre(run, env);
+      }
+      expect(at(run, PRE)).toBe("agent:agent review");
+      expect(w.spawned.at(-1)!.prompt).toContain("round 4, the final check");
+    });
+
+    /** A review's fix, flagged as conflicting, that the resolver has just started on. */
+    async function flaggedFix() {
+      const { w, env } = world();
+      const run = newRun();
+      await pre(run, env);
+      w.report("fixed", "null check");
+      await pre(run, env);
+      w.pr = detail({ ...CONFLICT, head: "bbb", baseHead: "b1", ci: "pending" });
+      await pre(run, env);
+      expect(steps(w)).toEqual(["review", "resolve"]);
+      return { w, env, run };
+    }
+
+    test("a fix that was up to date still waits for its CI before the next agent", async () => {
+      const { w, env, run } = await flaggedFix();
+      w.report("pass", "already up to date");
+      await pre(run, env);
+      expect(run.stage).toBe("awaiting-fix");
+      // However long CI takes: the fix is known to be on the PR.
+      w.t += 31 * 60_000;
+      await pre(run, env);
+      expect(run.stage).toBe("awaiting-fix");
+      w.pr = { ...w.pr, ci: "pass" };
+      await pre(run, env);
+      expect(steps(w)).toEqual(["review", "resolve", "review"]);
+      // The next fix is waited for as usual: the PR has to change first.
+      w.report("fixed", "again");
+      await pre(run, env);
+      await pre(run, env);
+      expect(run.stage).toBe("awaiting-fix");
+      expect(w.spawned).toHaveLength(3);
+    });
+
+    test("a fix that was up to date but fails CI goes to the fixer", async () => {
+      const { w, env, run } = await flaggedFix();
+      w.pr = { ...w.pr, ci: "fail", failing: ["e2e"] };
+      w.report("pass", "already up to date");
+      await pre(run, env);
+      expect(steps(w)).toEqual(["review", "resolve", "fix"]);
+      expect(run.reason).toBe("CI fails after review's fixes: e2e");
+    });
+
+    test("a fix someone brought up to date before the resolver started still waits for its CI", async () => {
+      const { w, env } = world();
+      const run = newRun();
+      await pre(run, env);
+      w.report("fixed", "null check");
+      await pre(run, env);
+      w.slots = false;
+      w.pr = detail({ ...CONFLICT, head: "bbb", ci: "pending" });
+      await pre(run, env);
+      expect(run.stage).toBe("resolving");
+      w.slots = true;
+      w.pr = detail({ head: "ccc", ci: "pending" });
+      await pre(run, env);
+      expect(run.stage).toBe("awaiting-fix");
+      expect(steps(w)).toEqual(["review"]);
+      w.pr = { ...w.pr, ci: "pass" };
+      await pre(run, env);
+      expect(steps(w)).toEqual(["review", "review"]);
     });
   });
 

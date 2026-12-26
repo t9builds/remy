@@ -9,7 +9,7 @@ import { ciOf } from "../../shared/ci";
 import { ensureDir, readJson } from "../../shared/json-file";
 import { PATHS } from "../../shared/paths";
 import type { OpenPr, PickupWorld } from "./auto-pickup";
-import type { Build, PrDetail, Report } from "./pipeline";
+import { type Build, mergeability, type PrDetail, type Report } from "./pipeline";
 
 const GITHUB_ORIGIN = /github\.com[:/](.+?)(\.git)?$/;
 
@@ -30,13 +30,13 @@ export async function prDetail(url: string): Promise<PrDetail | undefined> {
     "view",
     url,
     "--json",
-    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,baseRefOid,mergeable,mergeStateStatus",
+    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,mergeable,mergeStateStatus",
   ]);
   if (!r.ok) return undefined;
   const j = JSON.parse(r.out);
   const files: string[] = (j.files ?? []).map((f: { path: string }) => f.path);
   const { ci, failing } = ciOf(j.statusCheckRollup);
-  return {
+  const d: PrDetail = {
     state: j.state,
     draft: !!j.isDraft,
     review: j.reviewDecision ?? "",
@@ -48,10 +48,24 @@ export async function prDetail(url: string): Promise<PrDetail | undefined> {
     allFiles: files.length >= (j.changedFiles ?? 0),
     mergeSha: j.mergeCommit?.oid,
     base: j.baseRefName,
-    baseHead: j.baseRefOid,
     mergeable: j.mergeable,
     mergeState: j.mergeStateStatus,
   };
+  if (mergeability(d) === "conflict") d.baseHead = await branchTip(url, j.baseRefName);
+  return d;
+}
+
+/**
+ * The commit a branch of the PR's repo is at now. Not the PR's `baseRefOid`: GitHub leaves that at an older commit while
+ * the base moves on.
+ */
+async function branchTip(prUrl: string, branch: string): Promise<string | undefined> {
+  const { hostname, pathname } = new URL(prUrl);
+  const [, owner, repo] = pathname.split("/");
+  const ref = branch.split("/").map(encodeURIComponent).join("/");
+  const path = `repos/${owner}/${repo}/git/ref/heads/${ref}`;
+  const r = await run(["gh", "api", "--hostname", hostname, path, "--jq", ".object.sha"]);
+  return (r.ok && r.out) || undefined;
 }
 
 export async function mergePr(url: string, head: string, method: string) {
