@@ -58,7 +58,7 @@ let config: Config;
 let stamp = 0;
 let link: LinkServer;
 const startedAt = Date.now();
-/** Set by the launchd and systemd service files in the README; `remy start` sets 0 on the daemons it starts itself. */
+/** Set by the launchd and systemd service files in docs/setup.md; `remy start` sets 0 on the daemons it starts itself. */
 const supervised = process.env.REMY_DAEMON_SERVICE === "1";
 
 /** The workspace the user last wrote from; the coordinator's permission prompts go there. */

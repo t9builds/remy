@@ -22,7 +22,7 @@ function daemonCheck(s: DaemonStatus | undefined): CheckRow {
       label: "remy daemon running",
       ok: false,
       optional: true,
-      hint: "`remy start` starts it, or run it as a service (README → Run the daemon as a service)",
+      hint: "`remy start` starts it, or run it as a service (docs/setup.md → Run the daemon as a service)",
     };
   const label = `remy daemon ${s.version} running (pid ${s.pid}${s.coordinator ? ", coordinator connected" : s.held ? `, ${s.held} held for the coordinator` : ""})`;
   const why =
