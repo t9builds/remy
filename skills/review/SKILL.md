@@ -32,6 +32,8 @@ Also note the round from the factory prompt, and read earlier review comments on
 
 Start three general-purpose subagents in one message, so they run in parallel, one per lens in [references/lenses.md](references/lenses.md): **correctness**, **design**, **proof**. Build each prompt from [references/reviewer.md](references/reviewer.md), filled with the intent, the PR number, the rule paths, the check commands and results, and that reviewer's lens. Reviewers only read and run; they leave the code as it is.
 
+All three run in every round, whatever the size or kind of the change: a three-file diff, a deletion, a docs page, a re-check of the last round's fixes. A small diff makes a round cheap, not optional; reading it yourself is not a review. If you can't start subagents, stop here: post a record that says so and report `fail`.
+
 Done when all three have returned their findings, or said "no findings", and `git status` is clean: restore anything a reviewer left before the fixer starts.
 
 ## 5. Judge
@@ -54,7 +56,7 @@ Then `git push origin HEAD:<branch>`. If the push is rejected because the branch
 
 ## 7. Record
 
-Post the review on the PR with `gh pr comment <n> --body-file <file>`, using the record format in [references/judgment.md](references/judgment.md). The next round and the release check read it.
+Post the review on the PR with `gh pr comment <n> --body-file <file>`, using the record format in [references/judgment.md](references/judgment.md), also when nothing was found. The next round and the release check read it.
 
 Then put the findings on the code, following [references/threads.md](references/threads.md): a thread on each finding's line, a reply saying how it was fixed or decided, and the thread resolved unless it needs a person.
 
