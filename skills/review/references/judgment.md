@@ -64,6 +64,8 @@ The PR comment, posted after the fixes are pushed. A person skims it in seconds:
 
 </details>
 
+Reviewers: correctness ({n} findings), design ({n}), proof ({n})
+
 Checks:
 - ✅ {command}: {result}
 - ❌ {command}: {result}
@@ -77,6 +79,6 @@ The headline is one bold line, fixed by the verdict:
 - `fixed`: **🔧 Fixed {n} findings; the next round checks the fixes.** Nothing needs you yet. When the factory prompt says this is the final check, no round follows: **🔧 Fixed {n} findings in the final check; a person decides whether they need another look.**
 - `fail`: **🛑 Needs you:** {the critical problem, one line}.
 
-Severity is your own after the trace, not the reviewer's: `critical` (wrong behavior, data loss, a security hole, a broken check or written rule), `warning` (works but will hurt), `nit`. Rows go **needs you**, then **fixed**, then **decided**, most severe first within each. Keep each cell to a sentence; the `path:line` carries the detail. Leave out an empty bucket and an empty table. A review with no findings is the headline and the checks.
+Severity is your own after the trace, not the reviewer's: `critical` (wrong behavior, data loss, a security hole, a broken check or written rule), `warning` (works but will hurt), `nit`. Rows go **needs you**, then **fixed**, then **decided**, most severe first within each. Keep each cell to a sentence; the `path:line` carries the detail. Leave out an empty bucket and an empty table. A review with no findings is the headline, the reviewers and the checks. The **Reviewers** line counts what each subagent returned, before you merged and judged it, and is in every record.
 
 The table is the summary; each finding with a line in the diff also gets a thread there ([threads.md](threads.md)).

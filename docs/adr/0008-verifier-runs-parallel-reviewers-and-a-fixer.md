@@ -24,6 +24,7 @@ The lenses and the judgment are adapted from pstack's `interrogate` skill. pstac
 - **One agent reviews and fixes (the first `/remy:review`).** Rejected as the default. It names things to look for but no way to look, and it fixes its own findings without anyone checking them.
 - **Reviewers and the fixer as separate factory steps.** Rejected. Findings would need a channel between steps that code reads, and a `review` that never fixes plus a `fix` step adds a round trip through the pipeline for every round. Inside one step the verifier keeps the findings in context, and `until-clean` already gives every fix a fresh review.
 - **Reviewers by model instead of by lens.** Not available on one subscription; a team whose skill can reach other models can bring its own review skill ([ADR-0004](0004-factory-as-pipeline-as-code.md)).
+- **One agent for small diffs.** Rejected. From mid-November 2026 verifiers took this shortcut on their own on 43 of 247 reviewed PRs; where they gave a reason, it was mostly the diff's size. They fixed a bug on 1 of 15 PRs of 100 to 299 changed lines, where three reviewers did on 18 of 52, and they passed a PR whose must-have skills never rendered. The skill now says all three run whatever the size, and the record counts what each found, so a skipped reviewer shows.
 
 ## Consequences
 
