@@ -177,14 +177,39 @@ test("reactions that existed at the first scan don't fire", async () => {
 
 test("without reactions.list the watcher keeps working", async () => {
   const s = fakeSlack();
+  let reads = 0;
   s.api.reactedBy = async () => {
-    throw new Error("slack reactions.list: missing_scope");
+    reads++;
+    throw new SlackError("reactions.list", "missing_scope");
   };
   const { w, fired } = watcher(s);
   await w.scan();
   s.say(ME, `<@${BOT}> add a dark mode toggle`);
   await w.scan();
   expect(fired.length).toBe(1);
+  expect(reads).toBe(1); // a scope the token lacks doesn't come back by itself
+});
+
+test("the emoji on a reply still works after a reactions.list that failed in passing", async () => {
+  for (const error of [
+    new TypeError("fetch failed"),
+    new SyntaxError("Failed to parse JSON"), // a 5xx with an HTML body
+    new SlackError("reactions.list", "ratelimited", 30),
+  ]) {
+    const s = fakeSlack();
+    const detail = s.reply(s.say("UALEX", "search is slow"), "USAM", "p95 is 4s");
+    const { w, fired } = watcher(s);
+    await w.scan(); // baseline
+    const { reactedBy } = s.api;
+    s.api.reactedBy = async () => {
+      throw error;
+    };
+    await w.scan();
+    s.api.reactedBy = reactedBy;
+    s.reacted.push({ channel: "C1", message: { ...detail, reactions: [{ name: "mouse", users: [ME] }] } });
+    await w.scan();
+    expect(fired.map((t) => t.message.ts)).toEqual([detail.ts]);
+  }
 });
 
 /** A mention, then a task that won't start: `start` stands in for the bridge's startTask. */

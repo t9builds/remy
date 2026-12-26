@@ -141,3 +141,26 @@ test("a Slack thread ref is named for a Fanout, so a post lands in that thread a
   expect(telegram.posts[0]!.opts.thread).toBeUndefined();
   expect(slackThreadFor(slack, "C1/1712.0042")).toBe("C1/1712.0042");
 });
+
+const unreachable = async () => {
+  throw new Error("slack down");
+};
+const permission = { request_id: "abcde", tool_name: "Bash", description: "", input_preview: "" };
+
+test.each(["mirror", "pings", "follow"] as const)("%s: with Slack down, Telegram takes everything", async (mode) => {
+  const { fan, slack, telegram } = setup(mode, "slack");
+  slack.post = unreachable;
+  slack.askPermission = unreachable;
+  expect(decodeId(await fan.post("hi"))).toEqual({ telegram: telegram.posts[0]!.id });
+  await fan.askPermission(permission);
+  expect(telegram.perms).toEqual(["abcde"]);
+  telegram.askPermission = unreachable;
+  await expect(fan.askPermission(permission)).rejects.toThrow("slack down");
+});
+
+test("an edit reaches the app that works, and still reports the one that failed", async () => {
+  const { fan, slack, telegram } = setup("mirror");
+  slack.update = unreachable;
+  await expect(fan.update("slack:1|telegram:2", "edited")).rejects.toThrow("not edited in Slack (slack down)");
+  expect(telegram.updates).toEqual([["2", "edited"]]);
+});

@@ -140,7 +140,7 @@ export class Slack {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     const body = (await res.json()) as any;
-    if (!body.ok) throw new SlackError("auth.test", body.error);
+    if (!body.ok) throw new SlackError("auth.test", body.error ?? `http ${res.status}`);
     return {
       userId: body.user_id,
       scopes: (res.headers.get("x-oauth-scopes") ?? "")
@@ -268,3 +268,10 @@ export class SlackError extends Error {
     super(`slack ${method}: ${code}`);
   }
 }
+
+/** Slack's codes for trouble on its side or too many calls, and the `http …` ones `call` makes up. */
+const TRANSIENT =
+  /^(ratelimited|rate_limited|internal_error|fatal_error|service_unavailable|request_timeout|http (429|5\d\d))$/;
+
+/** Whether a call may work later unchanged: Slack wasn't reached, didn't answer in JSON, or said to try again. */
+export const isTransient = (e: unknown) => !(e instanceof SlackError) || TRANSIENT.test(e.code);

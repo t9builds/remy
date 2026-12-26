@@ -66,6 +66,17 @@ test("configs from before 0.6 move their flat messenger fields under slack / tel
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("repoRoots written with ~ are loaded as absolute folders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-cfg-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ repoRoots: ["~/work", "/srv/repos"] }));
+  const r = Bun.spawnSync(
+    ["bun", "-e", 'console.log(JSON.stringify(require("./src/config/config").loadConfig().repoRoots))'],
+    { env: { ...process.env, REMY_DIR: dir } },
+  );
+  expect(JSON.parse(r.stdout.toString())).toEqual([at("work"), "/srv/repos"]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("compactPct accepts a whole percentage from 1 to 100", () => {
   expect(compactPct(50)).toBe(50);
   expect(compactPct("60")).toBe(60);

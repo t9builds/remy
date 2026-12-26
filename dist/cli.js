@@ -446,6 +446,7 @@ function loadConfig() {
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
   config.workspaces = config.workspaces.map(migrateWorkspace);
+  config.repoRoots = config.repoRoots.map(expandHome);
   delete config.slackUserId;
   return config;
 }
@@ -2877,25 +2878,47 @@ class Fanout {
       return live;
     return live.filter((k) => k === this.main || opts.expect_reply || parts[k]);
   }
+  async deliver(what, to, send) {
+    let error;
+    for (const group of [to, this.kinds.filter((k) => !to.includes(k))]) {
+      let taken = false;
+      for (const k of group) {
+        try {
+          await send(k, this.members.get(k));
+          taken = true;
+        } catch (e) {
+          error ??= e;
+          this.log(`${what} failed`, k, e?.message ?? e);
+        }
+      }
+      if (taken)
+        return;
+    }
+    throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+  }
   async post(text, opts = {}) {
     const parts = opts.thread ? decodeId(opts.thread) : {};
     const out = {};
-    let error;
-    for (const k of this.targets(opts, parts)) {
-      try {
-        out[k] = await this.members.get(k).post(text, { ...opts, thread: parts[k] });
-      } catch (e) {
-        error ??= e;
-        this.log("post failed", k, e?.message ?? e);
-      }
-    }
-    if (!Object.keys(out).length)
-      throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+    await this.deliver("post", this.targets(opts, parts), async (k, m) => {
+      out[k] = await m.post(text, { ...opts, thread: parts[k] });
+    });
     return encodeId(out);
   }
   async update(id, text) {
-    for (const [k, part] of Object.entries(decodeId(id)))
-      await this.members.get(k)?.update(part, text);
+    const errors = [];
+    const failed = [];
+    for (const [k, part] of Object.entries(decodeId(id))) {
+      try {
+        await this.members.get(k)?.update(part, text);
+      } catch (e) {
+        const why = e?.message ?? e;
+        this.log("update failed", k, why);
+        errors.push(e);
+        failed.push(`not edited in ${messengerLabel(k)} (${why})`);
+      }
+    }
+    if (errors.length)
+      throw new AggregateError(errors, failed.join("; "));
   }
   async pin(id) {
     for (const [k, part] of Object.entries(decodeId(id)))
@@ -2903,8 +2926,7 @@ class Fanout {
   }
   async askPermission(p) {
     const to = this.mode === "follow" ? this.targets({}, {}) : this.kinds;
-    for (const k of to)
-      await this.members.get(k).askPermission(p);
+    await this.deliver("permission prompt", to, (_, m) => m.askPermission(p));
   }
   answered(session) {
     for (const m of this.members.values())
@@ -3049,7 +3071,7 @@ class Slack {
     });
     const body = await res.json();
     if (!body.ok)
-      throw new SlackError("auth.test", body.error);
+      throw new SlackError("auth.test", body.error ?? `http ${res.status}`);
     return {
       userId: body.user_id,
       scopes: (res.headers.get("x-oauth-scopes") ?? "").split(",").map((s) => s.trim()).filter(Boolean)
@@ -3125,6 +3147,8 @@ class SlackError extends Error {
     this.retryAfter = retryAfter;
   }
 }
+var TRANSIENT = /^(ratelimited|rate_limited|internal_error|fatal_error|service_unavailable|request_timeout|http (429|5\d\d))$/;
+var isTransient = (e) => !(e instanceof SlackError) || TRANSIENT.test(e.code);
 
 // src/messengers/slack/task.ts
 var taskId = (channel, ts) => `${channel}-${ts.replace(".", "-")}`;
@@ -3303,6 +3327,8 @@ class ChannelWatcher {
     try {
       items = await this.slack.reactedBy(this.opts.me, 20);
     } catch (e) {
+      if (isTransient(e))
+        return this.opts.log("reactions.list failed, the next look retries it:", e?.message ?? e);
       this.reactionsOff = true;
       this.opts.log("reactions.list unavailable; the emoji trigger works on top-level messages only:", e?.message ?? e);
       return;
@@ -3541,14 +3567,24 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
   }
   botUserId = "";
   watcher;
-  async startWatching() {
-    let me;
-    try {
-      me = await this.slack.whoami();
-    } catch (e) {
-      this.log("auth.test failed", e?.message ?? e);
-      return;
+  async whoami() {
+    for (;; ) {
+      try {
+        return await this.slack.whoami();
+      } catch (e) {
+        this.log("auth.test failed", e?.message ?? e);
+        if (!isTransient(e)) {
+          await this.sink.push("system", `Slack refused the bot token of workspace "${this.workspace}": ${e?.message ?? e}. Its channels aren't watched. Tell the user in this terminal to run \`remy setup ${this.workspace}\`, then \`remy start\`.`);
+          return;
+        }
+      }
+      await Bun.sleep(30000);
     }
+  }
+  async startWatching() {
+    const me = await this.whoami();
+    if (!me)
+      return;
     this.botUserId = me.userId;
     const missing = ["channels:read", "groups:read", "channels:history", "groups:history"].filter((s) => !me.scopes.includes(s));
     if (missing.length === 4)
@@ -3685,9 +3721,9 @@ async function slackChecks(workspace, settings) {
   const token = readToken(workspace, "slack-bot");
   out.push({ label: "Slack bot token", ok: !!token, hint: fix });
   if (token) {
-    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e) }));
+    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e), unreachable: isTransient(e) }));
     if ("error" in who)
-      out.push({ label: "Slack bot token works", ok: false, hint: who.error });
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, optional: who.unreachable });
     else {
       const lacks = (want) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);
@@ -4400,7 +4436,7 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 }
 
 // src/sessions/events.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
 var MAX_BYTES = 5 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
@@ -4415,9 +4451,11 @@ function rotate() {
       return;
     const lines = readFileSync4(PATHS.events, "utf8").trimEnd().split(`
 `);
-    writeFileSync3(PATHS.events, `${lines.slice(-KEEP_LINES).join(`
+    const tmp = `${PATHS.events}.${process.pid}.tmp`;
+    writeFileSync3(tmp, `${lines.slice(-KEEP_LINES).join(`
 `)}
 `, { mode: 384 });
+    renameSync2(tmp, PATHS.events);
   } catch {}
 }
 function readEvents() {
@@ -5273,19 +5311,26 @@ async function showWaitingList(m, prev, text, log) {
       return { id: prev.id, text };
     } catch (e) {
       const why = String(e?.message ?? e);
-      if (/message is not modified/i.test(why))
+      const failed = failedEdits(e);
+      if (!failed.length)
         return { id: prev.id, text };
-      if (!MESSAGE_GONE.test(why)) {
+      if (!failed.every((x) => MESSAGE_GONE.test(x))) {
         log("waiting list edit failed, will retry", why);
         return prev;
       }
       log("waiting list message gone, posting a new one", why);
     }
   }
-  const id = await m.post(text);
-  await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
-  return { id, text };
+  try {
+    const id = await m.post(text);
+    await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
+    return { id, text };
+  } catch (e) {
+    log("waiting list post failed, will retry", e?.message ?? e);
+    return prev;
+  }
 }
+var failedEdits = (e) => (e instanceof AggregateError ? e.errors : [e]).map((x) => String(x?.message ?? x)).filter((why) => !/message is not modified/i.test(why));
 var MESSAGE_GONE = /message to edit not found|message can't be edited|message_not_found|cant_update_message/i;
 function composeWaitingList(snap, workspace, entries, workspaceOf) {
   const sessions = snap.sessions.filter((s) => workspaceOf(s) === workspace);
@@ -5319,35 +5364,41 @@ var originThread = (bridge, origin) => origin && bridge.workspace === origin.wor
 var agentUpdatesPostsIt = (e, s, agentUpdatesOn) => e.event === "Stop" && !!s.spawned && !s.role && agentUpdatesOn;
 
 // src/daemon/tail.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, statSync as statSync8 } from "fs";
+import { readFileSync as readFileSync5, statSync as statSync8 } from "fs";
 function tailLines(path, onLine, everyMs = 2000) {
+  let seenSize = 0;
   let offset = 0;
-  try {
-    offset = statSync8(path).size;
-  } catch {}
-  let partial = "";
-  return setInterval(() => {
-    let size = 0;
+  let last = Buffer.alloc(0);
+  const fresh = () => {
+    let data;
     try {
-      size = statSync8(path).size;
+      const { size } = statSync8(path);
+      if (size === seenSize)
+        return [];
+      data = readFileSync5(path);
+      seenSize = size;
     } catch {
-      return;
+      return [];
     }
-    if (size < offset)
-      offset = 0;
-    if (size === offset)
-      return;
-    const fd = openSync2(path, "r");
-    const buf = Buffer.alloc(size - offset);
-    readSync2(fd, buf, 0, buf.length, offset);
-    closeSync2(fd);
-    offset = size;
-    const lines = (partial + buf.toString("utf8")).split(`
-`);
-    partial = lines.pop() ?? "";
-    for (const l of lines)
-      if (l)
-        onLine(l);
+    if (!data.subarray(Math.max(0, offset - last.length), offset).equals(last)) {
+      const at = data.lastIndexOf(last);
+      offset = at === -1 ? 0 : at + last.length;
+    }
+    const end = data.lastIndexOf(`
+`) + 1;
+    if (end <= offset)
+      return [];
+    const lines = data.toString("utf8", offset, end).split(`
+`).filter(Boolean);
+    offset = end;
+    last = Buffer.from(data.subarray(data.subarray(0, end - 1).lastIndexOf(`
+`) + 1, end));
+    return lines;
+  };
+  fresh();
+  return setInterval(() => {
+    for (const l of fresh())
+      onLine(l);
   }, everyMs);
 }
 
@@ -6279,7 +6330,7 @@ async function spawn(args) {
 
 // src/cli/commands/start.ts
 import { spawn as spawn2 } from "child_process";
-import { openSync as openSync3 } from "fs";
+import { openSync as openSync2 } from "fs";
 import { homedir as homedir4 } from "os";
 import { join as join12 } from "path";
 
@@ -6451,7 +6502,7 @@ async function ensureDaemon(cwd) {
     for (const until = Date.now() + 5000;Date.now() < until && await daemonStatus(); )
       await Bun.sleep(100);
   }
-  const out = openSync3(PATHS.log, "a");
+  const out = openSync2(PATHS.log, "a");
   const env = { ...process.env, REMY_DAEMON_SERVICE: "0" };
   spawn2(process.execPath, [join12(PLUGIN_ROOT, "dist", "cli.js"), "daemon"], {
     cwd,
@@ -6498,7 +6549,7 @@ import { existsSync as existsSync13 } from "fs";
 import { join as join14 } from "path";
 
 // src/sessions/transcript.ts
-import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6 } from "fs";
 import { homedir as homedir5 } from "os";
 import { join as join13 } from "path";
 var projectDirOf = (cwd, claudeDir = claudeHome()) => join13(claudeDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
@@ -6529,7 +6580,7 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
 }
 function readLines2(path) {
   try {
-    return readFileSync5(path, "utf8").split(`
+    return readFileSync6(path, "utf8").split(`
 `).filter(Boolean).flatMap((l) => {
       try {
         return [JSON.parse(l)];
@@ -6556,7 +6607,7 @@ function readTranscript(path) {
 }
 function readJsonOr(path) {
   try {
-    return JSON.parse(readFileSync5(path, "utf8"));
+    return JSON.parse(readFileSync6(path, "utf8"));
   } catch {
     return;
   }
@@ -8365,6 +8416,10 @@ async function workspaces(c) {
     await setupWorkspace(c, name);
   }
 }
+function editedWorkspace(existing, answers) {
+  const asked = { slack: undefined, telegram: undefined, linear: undefined, both: undefined, main: undefined };
+  return { ...existing, ...asked, repos: undefined, paths: undefined, ...answers };
+}
 async function setupWorkspace(c, name) {
   const existing = c.workspaces.find((w) => w.name === name);
   log2.step(import_picocolors.default.bold(`Workspace "${name}"`));
@@ -8379,12 +8434,13 @@ async function setupWorkspace(c, name) {
   }));
   const together = kinds.length > 1 ? await askBoth(existing) : {};
   const routing = await askRouting(c, name, existing);
-  const ws = { ...routing, ...together };
+  const answers = { ...routing, ...together };
   if (kinds.includes("slack"))
-    ws.slack = await setupSlack(name, existing?.slack);
+    answers.slack = await setupSlack(name, existing?.slack);
   if (kinds.includes("telegram"))
-    ws.telegram = await setupTelegram(name, existing?.telegram);
-  ws.linear = await setupLinear(name, existing?.linear);
+    answers.telegram = await setupTelegram(name, existing?.telegram);
+  answers.linear = await setupLinear(name, existing?.linear);
+  const ws = editedWorkspace(existing, answers);
   c.workspaces = existing ? c.workspaces.map((w) => w === existing ? ws : w) : [...c.workspaces, ws];
   saveConfig(c);
   const s = spinner();
