@@ -63,7 +63,7 @@ Then put the findings on the code, following [references/threads.md](references/
 As the very last step, exactly one verdict:
 
 - `pass`: the checks pass, and you pushed nothing. You'd ship it as it is; calls you made are in the record.
-- `fixed`: you pushed fixes, for **fix** or for **decided**, and nothing is in **person**. A fresh round checks again, so report `fixed` even when you trust the fixes.
+- `fixed`: you pushed fixes, for **fix** or for **decided**, and nothing is in **person**. A fresh round checks again, so report `fixed` even when you trust the fixes. In the final check (the factory prompt says so) no round follows: a person decides instead, and you still report `fixed`.
 - `fail`: something is in **person**, or a check fails that the fixer couldn't fix. The summary names the critical problem in one line, so a person can decide quickly.
 
 Don't merge, approve or close the PR, and don't post to Slack or Telegram. Remy reads only your `remy report`, never your messages.

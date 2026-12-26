@@ -51,9 +51,12 @@ export type AgentStep = {
   env?: string;
   /** Always a fresh agent that didn't write the change. Only `true` is supported (ADR-0005). */
   fresh?: true;
-  /** "until-clean": after a `fixed` report, a fresh agent takes the step again until one reports `pass`. */
+  /** "until-clean": after a `fixed` report, a fresh agent takes the step again until one reports `pass` (see `maxRounds`). */
   repeat?: "once" | "until-clean";
-  /** Most rounds of an "until-clean" step before it waits for you. Default 3. */
+  /**
+   * Most rounds of an "until-clean" step that may fix. One more round checks the last one's fixes; if it still fixes
+   * something, the step waits for you. Default 3.
+   */
   maxRounds?: number;
   onFail?: OnFail;
   /** ADR-0004's spelling of `onFail: "ask-human"` for a step whose `fail` means "a person should look". */
@@ -144,7 +147,7 @@ export type Conflicts = {
   skill?: string;
   /** What to tell the resolver besides the skill, e.g. how to run the checks. */
   instructions?: string;
-  /** Most resolutions in one run before it waits for you. Default 3. */
+  /** Most resolutions in one run before it waits for you; finding nothing to resolve doesn't count. Default 3. */
   maxRounds?: number;
   /** Minutes the resolver may take before it counts as stuck. Default 60. */
   timeoutMinutes?: number;

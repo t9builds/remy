@@ -3,6 +3,7 @@ status: accepted
 ---
 
 > Red CI and failed steps before the merge go to a fixer before a person: [ADR-0010](0010-fixer-takes-failures-before-the-merge.md).
+> A review's last fixes get a final check before a person is asked: [ADR-0020](0020-final-check-after-the-last-fixing-round.md).
 
 # Agents make judgment calls and record them; a person is asked only for what is critical
 

@@ -690,6 +690,76 @@ test("a `remy factory start` that restarts a held run remembers its agents as ea
   expect(s.saved().runs[url].earlier).toEqual([{ name: "older", id: "o1" }, { name: "old-agent" }]);
 });
 
+/** A factory with one review step (`options` added to it), on a PR whose head and reports the test moves. */
+async function reviewing(name: string, options: string) {
+  const root = repo(
+    name,
+    `import { agent, defineFactory } from "remy/factory";
+export default defineFactory({ autonomy: "merge", steps: [agent("review", { skill: "/remy:review", ${options} })] });
+`,
+  );
+  const config: Config = {
+    ...DEFAULTS,
+    repoRoots: [dir],
+    autonomy: "merge",
+    extensions: { repos: [name] },
+  };
+  const session = ref({ cwd: root });
+  const reports: Report[] = [];
+  const w = { head: "aaa", spawned: 0 };
+  const { h } = await hostWith(config, [session], {
+    pr: async () => ({ ...pr, head: w.head, lines: 1, files: [], allFiles: true }),
+    reports: () => reports,
+    spawn: async () => ({ name: `agent${++w.spawned}` }),
+    agentStatus: async () => "busy",
+    close: async () => {},
+    notify: async () => {},
+  });
+  /** A tick while the session's snapshot shows `sessionHead`; returns why the run is, or isn't, on the waiting list. */
+  const tick = async (sessionHead: string) => {
+    session.pr = { ...pr, head: sessionHead };
+    await h.emit("tick", { at: 1 });
+    return h.waitingEntries()[0]?.why;
+  };
+  /** The review reports; its report carries the PR's head by then, whoever pushed it. */
+  const report = (verdict: Report["verdict"], head: string) => {
+    w.head = head;
+    reports.push({ pr: pr.url, at: Date.now(), step: "review", verdict, summary: "null check", head });
+  };
+  return { w, tick, report };
+}
+
+test("a run held after its final check's fixes stays held on the factory's own push, and restarts on the author's", async () => {
+  const { w, tick, report } = await reviewing("api-final-check", `repeat: "until-clean", maxRounds: 1`);
+  await tick("aaa");
+  report("fixed", "bbb");
+  await tick("aaa");
+  await tick("bbb");
+  expect(w.spawned).toBe(2);
+  report("fixed", "ccc");
+  const held = "review still fixing after 1 rounds and a final check: null check";
+  // The session's snapshot shows the push only later.
+  expect(await tick("bbb")).toBe(held);
+  expect(await tick("bbb")).toBe(held);
+  expect(await tick("ccc")).toBe(held);
+  expect(await tick("ccc")).toBe(held);
+  expect(w.spawned).toBe(2);
+
+  w.head = "ddd";
+  expect(await tick("ddd")).toBe("in the factory");
+  expect(w.spawned).toBe(3);
+});
+
+test("a run held by a failed review restarts on the commit its author pushed while the review worked", async () => {
+  const { w, tick, report } = await reviewing("api-pushed-mid-review", `onFail: "hold"`);
+  await tick("aaa");
+  report("fail", "bbb");
+  expect(await tick("aaa")).toBe("review: null check");
+  expect(w.spawned).toBe(1);
+  expect(await tick("bbb")).toBe("in the factory");
+  expect(w.spawned).toBe(2);
+});
+
 test("a step agent is started for its step with the repo's models, and its run keeps what it runs on", async () => {
   const MODELS = `import { agent, defineFactory } from "remy/factory";
 export default defineFactory({ autonomy: "merge", models: { review: { model: "sonnet", effort: "max" } }, steps: [agent("review", { skill: "/remy:review" })] });

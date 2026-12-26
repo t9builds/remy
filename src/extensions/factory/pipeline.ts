@@ -81,7 +81,13 @@ export type Run = {
   /** When GitHub's answer on whether the PR merges cleanly turned UNKNOWN, while it still is (see `unknownWait`). */
   unknownSince?: number;
   /** The agent at work on the run, and what it runs on (`claude --model`, `--effort`). */
-  agent?: { name: string; id?: string; startedAt: number } & Pick<SpawnResult, "model" | "effort">;
+  agent?: {
+    name: string;
+    id?: string;
+    startedAt: number;
+    /** For the resolver: the head and base tip (`tips`) it started on, which its `pass` covers. */
+    tips?: string;
+  } & Pick<SpawnResult, "model" | "effort">;
   /** Agents the run started before its current one, which may still work on the PR (one that timed out, say). */
   earlier?: { name: string; id?: string }[];
   reports: Report[];
@@ -95,6 +101,12 @@ export type Run = {
   fixes?: number;
   /** Conflict resolutions this run has used, out of the resolver's `maxRounds`. */
   resolves?: number;
+  /** A resolver was started for the current resolution, so it counts even if the conflict is gone when it restarts. */
+  resolverRan?: boolean;
+  /** The PR's head and base tip (`tips`) a resolver found nothing to resolve on: GitHub's conflict flag there is stale. */
+  upToDate?: string;
+  /** The resolver took over from `awaiting-fix`: the fix is on the PR, but its CI is still to be checked. */
+  awaitsCi?: boolean;
   mergeSha?: string;
   mergeRequestedAt?: number;
 };
@@ -115,6 +127,8 @@ export type PrDetail = {
   mergeSha?: string;
   /** The branch it merges into: the trunk, or the branch of the PR below it in a stack. */
   base?: string;
+  /** The commit at the tip of the base branch. Only read when GitHub says the PR conflicts; undefined if that failed. */
+  baseHead?: string;
   /** GitHub's `mergeable`: MERGEABLE, CONFLICTING, or UNKNOWN while GitHub still works it out. */
   mergeable?: string;
   /** GitHub's `mergeStateStatus`, e.g. CLEAN, BLOCKED, BEHIND, DIRTY (it conflicts) or UNKNOWN. */
@@ -216,15 +230,29 @@ function unknownWait(run: Run, d: PrDetail, now: number): boolean {
 const resync = (run: Run) =>
   `If the push is rejected because the branch moved, never force it. Right after you check out, note the head (\`git rev-parse HEAD\`). Then \`git fetch origin ${run.branch}\`, replay your own commits onto it (\`git rebase --onto origin/${run.branch} <the head you noted> HEAD\`; if your commits include a merge commit, don't rebase, since that drops the merge: merge the moved branch in with \`git merge origin/${run.branch}\` and resolve by intent), run the checks again on the result, and push again. After three rejected tries, stop and report \`fail\`, saying the branch keeps moving.`;
 
+/** Most rounds of an `until-clean` step that may fix. */
+const maxFixRounds = (step: AgentStep) => step.maxRounds ?? 3;
+
+/** Whether an `until-clean` step is on the round after those, which checks the last one's fixes (ADR-0020). */
+const isFinalCheck = (run: Run, step: AgentStep) => step.repeat === "until-clean" && run.round > maxFixRounds(step);
+
+/** Where an `until-clean` step is in its rounds, for its agent's prompt. */
+function roundsOf(run: Run, step: AgentStep) {
+  if (step.repeat !== "until-clean") return "";
+  const most = maxFixRounds(step);
+  return isFinalCheck(run, step)
+    ? `, round ${run.round}, the final check after ${most} rounds of fixes. This last round checks the fixes the earlier rounds pushed: if you still fix something, report \`fixed\` as usual, but a person decides instead of another round`
+    : `, round ${run.round} of at most ${most}`;
+}
+
 function agentPrompt(run: Run, step: AgentStep, f: Factory) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
   const afterMerge = !!run.mergeSha;
-  const rounds = step.repeat === "until-clean" ? `, round ${run.round} of at most ${step.maxRounds ?? 3}` : "";
   return [
     `${step.skill}${step.instructions ? ` ${step.instructions}` : ""}`,
     "",
-    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${rounds}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
+    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${roundsOf(run, step)}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
     ...(run.about ? [`What it is for: ${run.about}`] : []),
     ...(step.env
       ? [
@@ -242,7 +270,7 @@ function agentPrompt(run: Run, step: AgentStep, f: Factory) {
     ...(afterMerge
       ? []
       : [
-          `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; a fresh agent checks again)`,
+          `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; ${isFinalCheck(run, step) ? "a person decides what happens next" : "a fresh agent checks again"})`,
         ]),
   ].join("\n");
 }
@@ -342,6 +370,7 @@ function next(run: Run, now: number, to = run.step + 1) {
     since: now,
     stepSince: now,
     unknownSince: undefined,
+    awaitsCi: undefined,
     reason: undefined,
     ask: undefined,
   });
@@ -391,9 +420,16 @@ const resolvable = (run: Run, f: Factory) => f.conflicts !== false && !run.merge
  */
 function conflicted(run: Run, f: Factory, env: Env, d: PrDetail): Promise<boolean> | undefined {
   run.base = d.base ?? run.base;
-  if (mergeability(d) !== "conflict" || !resolvable(run, f)) return undefined;
+  if (!conflicts(run, d) || !resolvable(run, f)) return undefined;
   return resolve(run, f, env);
 }
+
+/** The PR's head and its base's tip: a resolver's `pass` holds for exactly these. Undefined when the tip isn't known. */
+const tips = (d: PrDetail) => (d.baseHead ? `${d.head}..${d.baseHead}` : undefined);
+
+/** Whether `run`'s PR conflicts, unless its resolver found GitHub's flag stale on exactly these commits (ADR-0021). */
+const conflicts = (run: Run, d: PrDetail) =>
+  mergeability(d) === "conflict" && (!run.upToDate || run.upToDate !== tips(d));
 
 /**
  * A fresh look at the open PR before an agent starts on it. Undefined when the agent may start; otherwise what the
@@ -418,6 +454,7 @@ async function resolve(run: Run, f: Factory, env: Env) {
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` (after ${most} resolutions)`);
   }
   run.resolves = round;
+  run.resolverRan = false;
   enter(run, "resolving", now, `conflicts with ${run.base ? `\`${run.base}\`` : "its base"}`);
   await env.notify(run, `🔀 ${on}; a resolver brings it up to date (${round} of ${most})\n${run.pr}`).catch(() => {});
   return true;
@@ -570,17 +607,21 @@ async function awaitingFix(run: Run, f: Factory, env: Env): Promise<boolean | un
   const d = await env.pr(run.pr);
   if (!d) return false;
   if (d.state !== "OPEN") return closed(run, d, f, env);
-  const last = run.reports.at(-1)?.step;
+  const last = run.reports.findLast((r) => r.verdict === "fixed")?.step;
   const by = last === FIXER ? "the fixer" : last === RESOLVER ? "the resolver" : (last ?? "an agent");
-  if (d.head === run.head)
+  if (d.head === run.head && !run.awaitsCi)
     return now - run.since > PUSH_WAIT_MS
       ? hold(run, now, `${by} said it pushed fixes, but the PR didn't change`)
       : false;
   // A fix to the PR below it in a stack, or to the trunk, can make the new head conflict; CI won't run until it's resolved.
   const c = conflicted(run, f, env, d);
-  if (c) return c;
+  if (c) {
+    run.awaitsCi = true;
+    return c;
+  }
   if (d.ci === "pending") return false;
   run.head = d.head;
+  run.awaitsCi = undefined;
   if (d.ci === "fail") return ciFails(run, f, env, d, `CI fails after ${by}'s fixes`);
   enter(run, "running", now);
   return undefined;
@@ -680,18 +721,31 @@ async function resolving(run: Run, f: Factory, env: Env): Promise<boolean> {
   const step = resolverStep(f);
   const now = env.now();
   if (!run.agent) return startResolver(run, step, f, env, now);
+  const checked = run.agent.tips;
   const report = await reportOf(run, step, env);
   if (!report) return (await overtaken(run, f, env)) ?? false;
   await env.notify(run, verdictText(run, step.name, report)).catch(() => {});
   if (report.verdict === "fail")
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` need your call: ${report.summary ?? ""}`);
   if (report.verdict === "pass") {
-    enter(run, "running", now);
-    return true;
+    // GitHub can keep flagging a PR that is up to date (seen in a native stack). Don't send the commits the resolver
+    // started on back to it on that flag; the gate and the merge still check it, and hold for a person if it stays.
+    // The record keeps it from looping, so such a pass doesn't count as a resolution (ADR-0021).
+    if (checked) {
+      run.upToDate = checked;
+      run.resolves = (run.resolves ?? 1) - 1;
+    }
+    return resume(run, now);
   }
   next(run, now, 0);
   enter(run, "awaiting-fix", now);
   return false;
+}
+
+/** Nothing to resolve: carry on with the step the run was on, or first with the CI of the fix it waited for. */
+function resume(run: Run, now: number) {
+  enter(run, run.awaitsCi ? "awaiting-fix" : "running", now);
+  return true;
 }
 
 /** Starts the resolver on a PR that still conflicts, once nothing it waits for is in the way. */
@@ -702,10 +756,10 @@ async function startResolver(run: Run, step: AgentStep, f: Factory, env: Env, no
   run.head = d.head;
   run.base = d.base ?? run.base;
   if (unknownWait(run, d, now)) return false;
-  // Someone brought it up to date meanwhile: carry on with the step it was on.
-  if (mergeability(d) === "clean") {
-    enter(run, "running", now);
-    return true;
+  // Someone brought it up to date meanwhile, or the flag is the stale one: with no resolver started, no resolution.
+  if (!conflicts(run, d)) {
+    if (!run.resolverRan) run.resolves = (run.resolves ?? 1) - 1;
+    return resume(run, now);
   }
   const waits = await resolverWaits(run, env);
   if (waits) {
@@ -715,6 +769,8 @@ async function startResolver(run: Run, step: AgentStep, f: Factory, env: Env, no
   if (!env.canStartAgent()) return false;
   run.reason = `conflicts with \`${run.base ?? "its base"}\``;
   await start(run, env, step, resolvePrompt(run, step, f));
+  run.agent!.tips = tips(d);
+  run.resolverRan = true;
   return false;
 }
 
@@ -725,14 +781,24 @@ async function resolverWaits(run: Run, env: Env): Promise<string | undefined> {
     .find((r) => r !== run && r.repo === run.repo && !!run.base && r.branch === run.base && isActive(r));
   if (below) {
     const b = below.stage === "resolving" ? undefined : await env.pr(below.pr);
-    if (!b || (b.state === "OPEN" && mergeability(b) !== "clean"))
+    if (!b || (b.state === "OPEN" && (mergeability(b) === "unknown" || conflicts(below, b))))
       return `#${below.number} below it to be brought up to date first`;
   }
   const busy = await stillWorking(run, env);
   return busy.length ? `${busy.join(", ")} to stop working on it` : undefined;
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 29); don't add to it
+/** An agent step pushed fixes: a fresh round checks them, up to the final check, whose own fixes a person looks at. */
+function stepFixed(run: Run, step: AgentStep, now: number, summary: string): boolean {
+  if (step.repeat !== "until-clean") return next(run, now);
+  if (isFinalCheck(run, step))
+    return hold(run, now, `${step.name} still fixing after ${maxFixRounds(step)} rounds and a final check: ${summary}`);
+  run.round++;
+  enter(run, "awaiting-fix", now);
+  return false;
+}
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 24); don't add to it
 async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promise<boolean> {
   const now = env.now();
   if (!run.agent) {
@@ -752,14 +818,7 @@ async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promi
   // mustn't redo the step.
   if (report.verdict !== "fail" || holds) await env.notify(run, verdictText(run, step.name, report)).catch(() => {});
   if (report.verdict === "pass") return next(run, now);
-  if (report.verdict === "fixed") {
-    if (step.repeat !== "until-clean") return next(run, now);
-    if (run.round >= (step.maxRounds ?? 3))
-      return hold(run, now, `${step.name} still fixing after ${run.round} rounds: ${summary}`);
-    run.round++;
-    enter(run, "awaiting-fix", now);
-    return false;
-  }
+  if (report.verdict === "fixed") return stepFixed(run, step, now, summary);
   if (onFail === "ask-human")
     return ask(
       run,

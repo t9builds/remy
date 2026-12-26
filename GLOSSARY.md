@@ -111,6 +111,10 @@ _Avoid_: test script, e2e suite
 The folder `features/` inside a verification skill: an index and one file per user-facing feature, saying how to reach it, how to drive it and what end state proves it works.
 _Avoid_: test plan, coverage list
 
+**Final check**:
+The one extra round of an until-clean step after its last allowed round of fixes: a fresh agent checks those fixes, and if it still fixes something, a person decides.
+_Avoid_: release check, last round
+
 **Release check**:
 An agent step that decides whether a verified change goes to production on its own or waits for a person.
 _Avoid_: release gate, approval
