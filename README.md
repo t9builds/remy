@@ -294,7 +294,7 @@ Remy keeps each agent's session id and transcript path in `~/.remy/spawned.json`
 
 ## Config
 
-`~/.remy/config.json`:
+`~/.remy/config.json`. If it has a syntax error, `remy start`, `remy setup` and the other commands that need it stop and say so, and leave the file as it is:
 
 | Key | Default | Meaning |
 |---|---|---|

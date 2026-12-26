@@ -1,4 +1,5 @@
 /** What changed between two looks at the sessions: `remy changes`, and the daemon's digest of merges and ends. */
+import type { Config } from "../sdk/config";
 import { readJson, writeJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 import { prLabel } from "./format";
@@ -46,9 +47,11 @@ export function diff(prev: Snapshot | undefined, next: Snapshot): Change[] {
 }
 
 /** Take a snapshot, compare with the stored one, store the new one, and return what changed. */
-export async function snapshotDiff(): Promise<{ snapshot: Snapshot; changes: Change[]; first: boolean }> {
+export async function snapshotDiff(
+  config?: Config,
+): Promise<{ snapshot: Snapshot; changes: Change[]; first: boolean }> {
   const prev = readJson<Snapshot | undefined>(PATHS.snapshot, undefined);
-  const snapshot = await takeSnapshot();
+  const snapshot = await takeSnapshot(config);
   writeJson(PATHS.snapshot, snapshot);
   return { snapshot, changes: diff(prev, snapshot), first: !prev };
 }

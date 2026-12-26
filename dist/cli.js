@@ -175,6 +175,23 @@ var require_src = __commonJS(function(exports, module) {
   module.exports = { cursor, scroll, erase, beep };
 });
 
+// src/sdk/factory.ts
+var exports_factory = {};
+__export(exports_factory, {
+  FIXER: () => FIXER,
+  LEVELS: () => LEVELS,
+  RESOLVER: () => RESOLVER,
+  action: () => action,
+  agent: () => agent,
+  atLeast: () => atLeast,
+  defineFactory: () => defineFactory,
+  gate: () => gate,
+  levelOf: () => levelOf,
+  lowerLevel: () => lowerLevel,
+  validate: () => validate,
+  wait: () => wait
+});
+
 // src/cli/args.ts
 import { parseArgs } from "util";
 function parse(args, options) {
@@ -287,8 +304,17 @@ function compactEnv(value, shell = process.env) {
 function expandHome(p) {
   return resolve2(p.trim().replace(/^~(?=$|\/)/, homedir2()));
 }
+function readConfig() {
+  try {
+    return JSON.parse(readFileSync2(PATHS.config, "utf8"));
+  } catch (e) {
+    if (e?.code === "ENOENT")
+      return {};
+    throw new Error(`${PATHS.config} can't be read: ${e?.message ?? e}. Fix it by hand; Remy left it as it is.`);
+  }
+}
 function loadConfig() {
-  const raw = readJson(PATHS.config, {});
+  const raw = readConfig();
   const config = { ...DEFAULTS, ...raw };
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
@@ -699,21 +725,6 @@ import { existsSync as existsSync7, statSync as statSync5 } from "fs";
 import { join as join6 } from "path";
 
 // src/sdk/factory.ts
-var exports_factory = {};
-__export(exports_factory, {
-  FIXER: () => FIXER,
-  LEVELS: () => LEVELS,
-  RESOLVER: () => RESOLVER,
-  action: () => action,
-  agent: () => agent,
-  atLeast: () => atLeast,
-  defineFactory: () => defineFactory,
-  gate: () => gate,
-  levelOf: () => levelOf,
-  lowerLevel: () => lowerLevel,
-  validate: () => validate,
-  wait: () => wait
-});
 var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
 var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
 var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
@@ -4619,8 +4630,7 @@ function noteSession(spawned, sessionId, transcript) {
 
 // src/sessions/snapshot.ts
 var NO_PR_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk", GITBUTLER_WORKSPACE]);
-async function takeSnapshot() {
-  const config = loadConfig();
+async function takeSnapshot(config = loadConfig()) {
   const spawned = readJson(PATHS.spawned, {});
   const nicknames = readJson(PATHS.nicknames, {});
   const agents = (await listAgents()).filter((a) => a.name !== config.coordinatorName && !spawnedEntry(spawned, a.name, a.sessionId)?.merged);
@@ -4701,9 +4711,9 @@ function diff(prev, next) {
       add(p, "ended", p.pr ? `last PR ${prLabel(p.pr)}` : "session closed");
   return changes;
 }
-async function snapshotDiff() {
+async function snapshotDiff(config) {
   const prev = readJson(PATHS.snapshot, undefined);
-  const snapshot = await takeSnapshot();
+  const snapshot = await takeSnapshot(config);
   writeJson(PATHS.snapshot, snapshot);
   return { snapshot, changes: diff(prev, snapshot), first: !prev };
 }
@@ -5493,7 +5503,7 @@ var pickers = createPickers({
 });
 async function digest() {
   try {
-    const { snapshot, changes: diffed, first } = await snapshotDiff();
+    const { snapshot, changes: diffed, first } = await snapshotDiff(config);
     await refreshWaitingList(snapshot);
     if (first)
       return;
@@ -5519,7 +5529,7 @@ var waitingListText = (snap, workspace) => composeWaitingList(snap, workspace, h
 function refreshWaitingList(snapshot) {
   waitingListRun = waitingListRun.then(async () => {
     try {
-      const snap = snapshot ?? await takeSnapshot();
+      const snap = snapshot ?? await takeSnapshot(config);
       const state = readJson(PATHS.waitingList, {});
       for (const [name, b] of bridges) {
         state[name] = await showWaitingList(b, state[name], waitingListText(snap, name), (...a) => log(...a, name));
@@ -5576,7 +5586,7 @@ async function observe() {
     return log("observe: the last look is still running; skipping");
   observing = true;
   try {
-    const next = await takeSnapshot();
+    const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
     await emit(snapshotEvents(prev, next, viewWorkspace));
@@ -5618,7 +5628,7 @@ function newHost() {
     sessions: () => (lastSnapshot?.sessions ?? []).map((s) => sessionRef(s, viewWorkspace(s))),
     config,
     waitingListChanged: () => scheduleWaitingList(1000),
-    waitingListText: async (workspace) => waitingListText(await takeSnapshot(), workspace),
+    waitingListText: async (workspace) => waitingListText(await takeSnapshot(config), workspace),
     log,
     stateDir: join10(REMY_DIR, "state")
   });
@@ -5831,7 +5841,13 @@ async function daemon(args) {
 // src/cli/commands/factory.ts
 import { existsSync as existsSync10 } from "fs";
 import { join as join11 } from "path";
-var disabledNote = (what) => loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+var disabledNote = (what) => {
+  try {
+    return loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+  } catch (e) {
+    return import_picocolors.default.yellow(`! ${e.message}`);
+  }
+};
 var pickupNote = (s) => pickupWorkspaces(loadConfig().workspaces).length ? formatPickup(s, existsSync10(PATHS.autoPickupDisabled)) : undefined;
 var say = (...lines) => console.log(lines.filter(Boolean).join(`
 `));

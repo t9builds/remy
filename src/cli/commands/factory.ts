@@ -19,10 +19,16 @@ import { PATHS } from "../../shared/paths";
 import { parse } from "../args";
 import { pc } from "../ui";
 
-const disabledNote = (what: string) =>
-  loadConfig().extensions?.disabled?.includes("factory")
-    ? pc.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`)
-    : undefined;
+const disabledNote = (what: string) => {
+  try {
+    return loadConfig().extensions?.disabled?.includes("factory")
+      ? pc.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`)
+      : undefined;
+  } catch (e: any) {
+    // Only a note: the report before it is recorded, so a broken config.json mustn't make the command look failed.
+    return pc.yellow(`! ${e.message}`);
+  }
+};
 
 /** Auto-pickup's status, when a workspace turns it on (ADR-0018). */
 const pickupNote = (s: PickupStatus | undefined) =>

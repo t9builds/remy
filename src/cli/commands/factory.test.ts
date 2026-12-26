@@ -88,3 +88,15 @@ test("a PR URL that isn't a GitHub pull request is a readable error", () => {
   expect(repoOfUrl("https://github.com/o/r/pull/7")).toBe("o/r");
   expect(() => repoOfUrl("https://gitlab.com/o/r/merge_requests/7")).toThrow("isn't a github.com");
 });
+
+test("a config.json with a syntax error doesn't make a recorded retry look failed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-retry-"));
+  const pr = "https://github.com/acme-corp/api/pull/7";
+  mkdirSync(join(dir, "state"));
+  writeFileSync(join(dir, "state", "builtin_factory.json"), JSON.stringify({ runs: { [pr]: { pr, number: 7 } } }));
+  writeFileSync(join(dir, "config.json"), '{ "autonomy": "merge", }');
+  const r = Bun.spawnSync(["bun", "src/cli.ts", "factory", "retry", "7"], { env: { ...process.env, REMY_DIR: dir } });
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout.toString()).toMatch(/config\.json can't be read/);
+  expect(readFileSync(join(dir, "reports.jsonl"), "utf8")).toContain('"kind":"retry"');
+});

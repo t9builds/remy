@@ -370,7 +370,7 @@ const pickers = createPickers({
 
 async function digest() {
   try {
-    const { snapshot, changes: diffed, first } = await snapshotDiff();
+    const { snapshot, changes: diffed, first } = await snapshotDiff(config);
     await refreshWaitingList(snapshot);
     if (first) return;
     // An agent closed because its PR merged was announced when it was closed (extensions/merged-cleanup.ts).
@@ -409,7 +409,7 @@ const waitingListText = (snap: Snapshot, workspace: string) =>
 function refreshWaitingList(snapshot?: Snapshot) {
   waitingListRun = waitingListRun.then(async () => {
     try {
-      const snap = snapshot ?? (await takeSnapshot());
+      const snap = snapshot ?? (await takeSnapshot(config));
       const state = readJson<WaitingListState>(PATHS.waitingList, {});
       for (const [name, b] of bridges) {
         state[name] = await showWaitingList(b, state[name], waitingListText(snap, name), (...a) => log(...a, name));
@@ -485,7 +485,7 @@ async function observe() {
   if (observing) return log("observe: the last look is still running; skipping");
   observing = true;
   try {
-    const next = await takeSnapshot();
+    const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
     await emit(snapshotEvents(prev, next, viewWorkspace));
@@ -528,7 +528,7 @@ function newHost() {
     config,
     waitingListChanged: () => scheduleWaitingList(1_000),
     // Asked for by the user (`/queue`): as it is now, not as of the last look.
-    waitingListText: async (workspace) => waitingListText(await takeSnapshot(), workspace),
+    waitingListText: async (workspace) => waitingListText(await takeSnapshot(config), workspace),
     log,
     stateDir: join(REMY_DIR, "state"),
   });
