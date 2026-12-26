@@ -8224,8 +8224,9 @@ async function workspaces(c) {
     await setupWorkspace(c, name);
   }
 }
-function editedWorkspace(_existing, answers) {
-  return answers;
+function editedWorkspace(existing, answers) {
+  const asked = { slack: undefined, telegram: undefined, linear: undefined, both: undefined, main: undefined };
+  return { ...existing, ...asked, repos: undefined, paths: undefined, ...answers };
 }
 async function setupWorkspace(c, name) {
   const existing = c.workspaces.find((w) => w.name === name);

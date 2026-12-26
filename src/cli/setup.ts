@@ -174,8 +174,10 @@ async function workspaces(c: Config) {
   }
 }
 
-export function editedWorkspace(_existing: Workspace | undefined, answers: Workspace): Workspace {
-  return answers;
+/** `existing` with everything setup asks about replaced by `answers`; what it doesn't ask about (`autoPickup`) stays. */
+export function editedWorkspace(existing: Workspace | undefined, answers: Workspace): Workspace {
+  const asked = { slack: undefined, telegram: undefined, linear: undefined, both: undefined, main: undefined };
+  return { ...existing, ...asked, repos: undefined, paths: undefined, ...answers };
 }
 
 async function setupWorkspace(c: Config, name: string) {
