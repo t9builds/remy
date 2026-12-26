@@ -35,6 +35,8 @@ export type Report = {
   step: string;
   verdict?: "pass" | "fail" | "fixed";
   summary?: string;
+  /** For the person who reported the problem in Slack, in their words: what was wrong and how it is now (ADR-0024). */
+  forReporter?: string;
   /** The PR's head when the agent reported. It can be newer than the commit the agent read. */
   head?: string;
   /** The session that reported, so its transcript can be found (`remy trace`), and what it ran on. */
@@ -70,8 +72,10 @@ export type Run = {
   session: string;
   workspace: string;
   about?: string;
-  /** The Slack task the change was made for; every agent of the run gets its thread (ADR-0022). */
+  /** The Slack task the change was made for; every agent of the run gets its thread (ADR-0023). */
   slackTask?: string;
+  /** Environments the person who reported it was told the change is on, so each is said once. */
+  told?: string[];
   /** The head commit the run is checking. */
   head: string;
   /** Index of the current step. */
@@ -165,7 +169,10 @@ export type Env = {
   reports(): Report[];
   /** Ask the user; the answer lands in `run.ask.answer` and the run moves on at the next tick. */
   ask(run: Run, question: string): void;
-  notify(run: Run, text: string): Promise<void>;
+  /** Tell the author how the run goes. `urgent`: they have to see it, even for a run that keeps quiet (ADR-0024). */
+  notify(run: Run, text: string, urgent?: boolean): Promise<void>;
+  /** Post in the Slack thread the change came from, to the person who reported it. */
+  tellReporter(run: Run, text: string): Promise<void>;
   /** Every run the factory has: a stacked PR finds the run of the PR below it among them. */
   runs(): Run[];
 };
@@ -247,6 +254,21 @@ function roundsOf(run: Run, step: AgentStep) {
     : `, round ${run.round} of at most ${most}`;
 }
 
+/** Whether a pass of `step` is news for whoever reported the problem: the change is live somewhere they weren't told of. */
+const tellsReporter = (run: Run, step: AgentStep) =>
+  !!run.slackTask && !!run.mergeSha && !!step.env && !run.told?.includes(step.env);
+
+/** What the agent of a step that tells the reporter is asked to write for them. */
+const reporterLines = (run: Run, step: AgentStep) =>
+  tellsReporter(run, step)
+    ? [
+        "",
+        `Remy tells the person who wrote in the Slack thread, in your words. If you saw on ${step.env} that everything they reported or asked for is done, add this to the \`pass\`:`,
+        '  --for-reporter "<one or two plain sentences: what was wrong, and how it is now>"',
+        "Write it in the thread's language, for someone who uses the app and doesn't read code: no PR, CI or code terms, and nothing private the thread doesn't already say. Leave it out if part of it is still missing (it needs another PR, say) or you couldn't check it.",
+      ]
+    : [];
+
 function agentPrompt(run: Run, step: AgentStep, f: Factory) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
@@ -274,6 +296,7 @@ function agentPrompt(run: Run, step: AgentStep, f: Factory) {
       : [
           `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; ${isFinalCheck(run, step) ? "a person decides what happens next" : "a fresh agent checks again"})`,
         ]),
+    ...reporterLines(run, step),
   ].join("\n");
 }
 
@@ -800,6 +823,18 @@ function stepFixed(run: Run, step: AgentStep, now: number, summary: string): boo
   return false;
 }
 
+/** An agent step passed: on to the next, telling whoever reported the problem when the agent wrote them something. */
+async function passed(run: Run, step: AgentStep, report: Report, f: Factory, env: Env): Promise<boolean> {
+  if (report.forReporter && tellsReporter(run, step)) {
+    run.told = [...(run.told ?? []), step.env!];
+    const url = f.environments?.[step.env!]?.url;
+    const where = url ? `<${url}|${step.env}>` : step.env;
+    // The verdict is taken by now: a post that fails mustn't redo the step.
+    await env.tellReporter(run, `✅ Done and checked on ${where}: ${defang(report.forReporter)}`).catch(() => {});
+  }
+  return next(run, env.now());
+}
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 24); don't add to it
 async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promise<boolean> {
   const now = env.now();
@@ -819,7 +854,7 @@ async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promi
   // A failure that asks, alerts or goes to the fixer says so itself. The verdict is taken by now: a post that fails
   // mustn't redo the step.
   if (report.verdict !== "fail" || holds) await env.notify(run, verdictText(run, step.name, report)).catch(() => {});
-  if (report.verdict === "pass") return next(run, now);
+  if (report.verdict === "pass") return passed(run, step, report, f, env);
   if (report.verdict === "fixed") return stepFixed(run, step, now, summary);
   if (onFail === "ask-human")
     return ask(
@@ -833,6 +868,7 @@ async function agentStep(run: Run, step: AgentStep, f: Factory, env: Env): Promi
     await env.notify(
       run,
       `🔴 *#${run.number} ${run.title}* failed ${step.name}${run.mergeSha ? ` (live as ${run.mergeSha.slice(0, 7)})` : ""}: ${summary}\n${run.pr}`,
+      true,
     );
     return ask(run, env, "fix", `Start an agent on a fix for #${run.number}? Reply yes.`);
   }

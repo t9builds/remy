@@ -28,7 +28,10 @@ test("remy report records the session that reported and what it ran on, so its v
   chmodSync(join(bin, "gh"), 0o755);
   const pr = "https://github.com/o/r/pull/7";
   const p = Bun.spawn(
-    ["bun", join(import.meta.dir, "..", "..", "cli.ts"), "report", "review", "pass", "--pr", pr, "--summary", "clean"],
+    [
+      ...["bun", join(import.meta.dir, "..", "..", "cli.ts"), "report", "review", "pass", "--pr", pr],
+      ...["--summary", "clean", "--for-reporter", "It works again."],
+    ],
     {
       env: {
         ...process.env,
@@ -48,6 +51,7 @@ test("remy report records the session that reported and what it ran on, so its v
     pr,
     step: "review",
     verdict: "pass",
+    forReporter: "It works again.",
     head: "abc1234",
     session: "cc7d4336-full",
     model: "sonnet",

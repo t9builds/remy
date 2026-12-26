@@ -150,7 +150,11 @@ export function startReport(pr: GhPr, c: Config, root: string | undefined, l: Lo
 }
 
 export async function report(args: string[]) {
-  const { values, positionals } = parse(args, { pr: { type: "string" }, summary: { type: "string" } });
+  const { values, positionals } = parse(args, {
+    pr: { type: "string" },
+    summary: { type: "string" },
+    "for-reporter": { type: "string" },
+  });
   const [step, verdict] = positionals;
   const usage = `usage: ${pc.cyan("remy report <step> pass|fail|fixed --pr <pr-url> --summary <one line>")}`;
   if (
@@ -168,6 +172,7 @@ export async function report(args: string[]) {
     step,
     verdict: verdict as "pass" | "fail" | "fixed",
     summary: values.summary,
+    forReporter: values["for-reporter"],
     head: await headOf(values.pr!),
     session,
     model: spawn?.model,

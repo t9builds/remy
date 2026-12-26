@@ -45,7 +45,7 @@ import { heldBefore, keepHeld } from "./held";
 import { type Emitted, hookEvents, sessionRef, snapshotEvents } from "./observe";
 import { createPickers } from "./pickers";
 import { composeWaitingList, showWaitingList } from "./pinned-waiting-list";
-import { agentUpdatesPostsIt, originThread } from "./routing";
+import { agentUpdatesPostsIt, originThread, reporterPost } from "./routing";
 import { tailLines } from "./tail";
 
 const log = (...a: unknown[]) => {
@@ -510,6 +510,13 @@ function newHost() {
         expect_reply: where.expect_reply,
         markdown: where.markdown,
       });
+    },
+    tellReporter: async (slackTask, text) => {
+      const task = findTask(slackTask);
+      const bridge = bridgeFor(task?.workspace);
+      const p = task && reporterPost(bridge, task, text);
+      if (!p) throw new Error(`no thread to post in for Slack task "${slackTask}"`);
+      await bridge.post(p.text, { thread: p.thread });
     },
     spawn: ({ slackTask, ...opts }) => {
       const task = slackTask ? findTask(slackTask) : undefined;

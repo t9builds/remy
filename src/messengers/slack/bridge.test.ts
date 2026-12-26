@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { dmThreadsToRead, SlackBridge, type ThreadInfo } from "./bridge";
+import { dmThreadsToRead, reporterOf, SlackBridge, type ThreadInfo } from "./bridge";
 import { SlackError } from "./client";
 
 const now = Date.now();
@@ -30,6 +30,21 @@ test("answered and stale questions don't take a slot from a conversation", () =>
   for (let i = 0; i < 3; i++) threads[`answered${i}`] = thread(1000 + i, { expectReply: true, answered: true });
   for (let i = 0; i < 3; i++) threads[`stale${i}`] = thread(stale + i, { expectReply: true });
   expect(dmThreadsToRead(threads).map(([root]) => root)).toContain("chat");
+});
+
+test("the reporter wrote the message you reacted to, or started the thread you mentioned the bot in", () => {
+  const me = { userId: "UME", trustedApps: ["AMINE"] };
+  const first = { ts: "1", user: "UALEX", text: "login times out" };
+  const reply = { ts: "2", user: "USAM", text: "same here, on the phone" };
+  const mention = { ts: "3", user: "UME", text: "<@UBOT> fix this" };
+  const thread = [first, reply, mention];
+  expect(reporterOf({ kind: "mention", message: mention }, thread, me)).toBe("UALEX");
+  expect(reporterOf({ kind: "reaction", message: reply }, thread, me)).toBe("USAM");
+  // An issue tracker's card has a bot user, who nobody should ping; your own posts through a trusted app are yours.
+  const card = { ts: "1", user: "UTRACKER", bot_id: "B1", app_id: "ATRACKER", text: "New issue" };
+  expect(reporterOf({ kind: "mention", message: mention }, [card, mention], me)).toBeUndefined();
+  const mine = { ...card, user: "UME", app_id: "AMINE" };
+  expect(reporterOf({ kind: "reaction", message: mine }, [mine], me)).toBe("UME");
 });
 
 /** A bridge over a fake Slack: one DM, threads as arrays of messages. Nothing touches disk. */

@@ -94,6 +94,8 @@ function world() {
     deploys: [] as string[],
     asked: [] as string[],
     notices: [] as string[],
+    /** What the person who reported the problem was told. */
+    toReporter: [] as string[],
     slots: true,
     /** Other PRs by URL, e.g. the one below in a stack; any other URL is `pr`. */
     prs: new Map<string, PrDetail>(),
@@ -127,6 +129,7 @@ function world() {
     reports: () => w.reports,
     ask: (_run, q) => void w.asked.push(q),
     notify: async (_run, text) => void w.notices.push(text),
+    tellReporter: async (_run, text) => void w.toReporter.push(text),
     runs: () => w.runs,
   };
   return { w, env };
@@ -184,6 +187,91 @@ describe("the ADR-0004 pipeline", () => {
       `✅ *#7 Fix login* is through the factory: works on prod\n${URL}`,
     ]);
     expect(w.asked).toEqual([]);
+  });
+
+  describe("telling whoever reported the problem in Slack (ADR-0024)", () => {
+    const FLAG = "--for-reporter";
+    /** The newest agent passes, with a message for the reporter. */
+    const pass = (w: ReturnType<typeof world>["w"], forReporter?: string) => {
+      w.report("pass");
+      w.reports.at(-1)!.forReporter = forReporter;
+    };
+    /** A run at verify-dev, its change live on dev. */
+    async function onDev(slackTask?: string) {
+      const { w, env } = world();
+      const run = { ...newRun(), slackTask };
+      w.builds.set("mmm:cloudbuild", { status: "success" });
+      w.builds.set("mmm:command", { status: "success" });
+      await go(run, env);
+      expect(w.spawned.at(-1)!.prompt).not.toContain(FLAG);
+      pass(w, "reviewed, so nobody can use it yet");
+      await go(run, env);
+      expect(at(run)).toBe("agent:agent verify-dev");
+      return { w, env, run };
+    }
+
+    test("each environment's check may write it, and Remy posts it when the check passes", async () => {
+      const { w, env, run } = await onDev("C1-17");
+      expect(w.spawned.at(-1)!.prompt).toContain(FLAG);
+      pass(w, "Login timed out <!here>. It works again.");
+      await go(run, env);
+      expect(w.toReporter).toEqual(["✅ Done and checked on dev: Login timed out <\u200b!here>. It works again."]);
+      // The release check isn't on an environment.
+      expect(w.spawned.at(-1)!.prompt).not.toContain(FLAG);
+      pass(w);
+      await go(run, env);
+      expect(at(run)).toBe("agent:agent verify-prod");
+      pass(w, "Login works again.");
+      await go(run, env);
+      expect(w.toReporter[1]).toBe("✅ Done and checked on prod: Login works again.");
+    });
+
+    test("nothing is posted when the agent wrote nothing, failed, or no Slack thread is behind the change", async () => {
+      const silent = await onDev("C1-17");
+      pass(silent.w);
+      await go(silent.run, silent.env);
+      expect(silent.w.toReporter).toEqual([]);
+
+      const failed = await onDev("C1-17");
+      failed.w.report("fail", "still times out");
+      failed.w.reports.at(-1)!.forReporter = "It works again.";
+      await go(failed.run, failed.env);
+      expect(failed.w.toReporter).toEqual([]);
+
+      const own = await onDev();
+      expect(own.w.spawned.at(-1)!.prompt).not.toContain(FLAG);
+      pass(own.w, "It works again.");
+      await go(own.run, own.env);
+      expect(own.w.toReporter).toEqual([]);
+    });
+
+    test("a post that fails doesn't redo the check", async () => {
+      const { w, env, run } = await onDev("C1-17");
+      pass(w, "It works again.");
+      await go(run, { ...env, tellReporter: async () => Promise.reject(new Error("channel_not_found")) });
+      expect(at(run)).toBe("agent:agent release-check");
+    });
+
+    test("a second check on the same environment has nothing new to tell", async () => {
+      const f = defineFactory({
+        ...ADR,
+        steps: [
+          action("merge"),
+          agent("verify-dev", { skill: "/verify", env: "dev" }),
+          agent("smoke-dev", { skill: "/smoke", env: "dev" }),
+        ],
+      });
+      const { w, env } = world();
+      const run = { ...newRun(), slackTask: "C1-17" };
+      await go(run, env, f);
+      pass(w, "It works again.");
+      await go(run, env, f);
+      expect(at(run, f)).toBe("agent:agent smoke-dev");
+      expect(w.spawned.at(-1)!.prompt).not.toContain(FLAG);
+      pass(w, "It works again.");
+      await go(run, env, f);
+      expect(w.toReporter).toHaveLength(1);
+    });
   });
 
   test("a verdict summary can't ping a channel", async () => {

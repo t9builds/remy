@@ -676,6 +676,7 @@ class ExtensionHost {
       },
       emit: (event, payload) => this.emit(event, payload),
       post: (text, { expectReply, ...opts } = {}) => deps.post(text, { ...opts, expect_reply: expectReply }),
+      tellReporter: (slackTask, text) => deps.tellReporter(slackTask, text),
       ask: async (question, { signal, ...opts }) => {
         signal?.throwIfAborted();
         if (this.asks.has(opts.session))
@@ -1141,6 +1142,13 @@ function roundsOf(run, step) {
   const most = maxFixRounds(step);
   return isFinalCheck(run, step) ? `, round ${run.round}, the final check after ${most} rounds of fixes. This last round checks the fixes the earlier rounds pushed: if you still fix something, report \`fixed\` as usual, but a person decides instead of another round` : `, round ${run.round} of at most ${most}`;
 }
+var tellsReporter = (run, step) => !!run.slackTask && !!run.mergeSha && !!step.env && !run.told?.includes(step.env);
+var reporterLines = (run, step) => tellsReporter(run, step) ? [
+  "",
+  `Remy tells the person who wrote in the Slack thread, in your words. If you saw on ${step.env} that everything they reported or asked for is done, add this to the \`pass\`:`,
+  '  --for-reporter "<one or two plain sentences: what was wrong, and how it is now>"',
+  "Write it in the thread's language, for someone who uses the app and doesn't read code: no PR, CI or code terms, and nothing private the thread doesn't already say. Leave it out if part of it is still missing (it needs another PR, say) or you couldn't check it."
+] : [];
 function agentPrompt(run, step, f) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
@@ -1161,7 +1169,8 @@ function agentPrompt(run, step, f) {
     `  remy report ${step.name} fail --pr ${run.pr} --summary "<one line: what is wrong, for a person to decide>"`,
     ...afterMerge ? [] : [
       `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; ${isFinalCheck(run, step) ? "a person decides what happens next" : "a fresh agent checks again"})`
-    ]
+    ],
+    ...reporterLines(run, step)
   ].join(`
 `);
 }
@@ -1588,6 +1597,15 @@ function stepFixed(run, step, now, summary) {
   enter(run, "awaiting-fix", now);
   return false;
 }
+async function passed(run, step, report, f, env) {
+  if (report.forReporter && tellsReporter(run, step)) {
+    run.told = [...run.told ?? [], step.env];
+    const url = f.environments?.[step.env]?.url;
+    const where = url ? `<${url}|${step.env}>` : step.env;
+    await env.tellReporter(run, `\u2705 Done and checked on ${where}: ${defang(report.forReporter)}`).catch(() => {});
+  }
+  return next(run, env.now());
+}
 async function agentStep(run, step, f, env) {
   const now = env.now();
   if (!run.agent) {
@@ -1609,7 +1627,7 @@ async function agentStep(run, step, f, env) {
   if (report.verdict !== "fail" || holds)
     await env.notify(run, verdictText(run, step.name, report)).catch(() => {});
   if (report.verdict === "pass")
-    return next(run, now);
+    return passed(run, step, report, f, env);
   if (report.verdict === "fixed")
     return stepFixed(run, step, now, summary);
   if (onFail === "ask-human")
@@ -1617,7 +1635,7 @@ async function agentStep(run, step, f, env) {
   if (onFail === "notify-author") {
     run.urgent = true;
     await env.notify(run, `\uD83D\uDD34 *#${run.number} ${run.title}* failed ${step.name}${run.mergeSha ? ` (live as ${run.mergeSha.slice(0, 7)})` : ""}: ${summary}
-${run.pr}`);
+${run.pr}`, true);
     return ask(run, env, "fix", `Start an agent on a fix for #${run.number}? Reply yes.`);
   }
   if (onFail === "fix" && !holds)
@@ -2005,6 +2023,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   }
   const autonomy = (f) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
   const label = (r) => `factory:${r.repo.split("/").pop()}#${r.number}`;
+  const dm = (r, text) => remy.post(text, { workspace: r.workspace, session: label(r) });
   const pendingAsks = new Map;
   const withdraw = (run) => {
     pendingAsks.get(run.pr)?.abort();
@@ -2071,7 +2090,13 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
     close: async (a) => void await remy.close(a.name).catch((e) => remy.log("close failed", a.name, e?.message ?? e)),
     reports: readReports,
     ask,
-    notify: async (run, text) => void await remy.post(text, { workspace: run.workspace, session: run.session }),
+    notify: async (run, text, urgent) => {
+      if (!run.slackTask)
+        await remy.post(text, { workspace: run.workspace, session: run.session });
+      else if (urgent)
+        await dm(run, text);
+    },
+    tellReporter: (run, text) => remy.tellReporter(run.slackTask, text).catch((e) => remy.log("couldn't tell the reporter", run.pr, e?.message ?? e)),
     runs: () => Object.values(runs),
     ...world
   };
@@ -2103,6 +2128,20 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
     remy.emit("factory.run", {
       run: { pr, number, title, repo, session, workspace, state, step, merged, reason }
     });
+  }
+  const tellHeld = (run) => dm(run, `\uD83D\uDED1 *#${run.number} ${defang(run.title)}* waits for you: ${defang(run.reason ?? "")}
+Decide, then \`remy factory retry ${run.pr}\``).catch((e) => remy.log("couldn't say it's held", run.pr, e?.message ?? e));
+  async function moveOn(run, f) {
+    const heldSince = run.stage === "held" ? run.since : undefined;
+    try {
+      await advance(run, f, autonomy(f), env);
+    } catch (e) {
+      remy.log("factory step failed", run.pr, e?.message ?? e);
+    }
+    if (run.slackTask && run.stage === "held" && run.since !== heldSince && !run.ask)
+      await tellHeld(run);
+    syncWaitingList(run);
+    announce(run);
   }
   async function startRun(fields) {
     const f = await factoryAt(fields.repoDir);
@@ -2171,13 +2210,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
           remy.waitingList.remove(url);
           continue;
         }
-        try {
-          await advance(run, f, autonomy(f), env);
-        } catch (e) {
-          remy.log("factory step failed", url, e?.message ?? e);
-        }
-        syncWaitingList(run);
-        announce(run);
+        await moveOn(run, f);
       }
       const current = new Set(Object.values(runs).flatMap((r) => r.agent ? [r.agent.name] : []));
       for (const s of remy.sessions().filter((s) => isOrphan(s, current) && !tried.has(s.sessionId))) {
@@ -3718,6 +3751,7 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
       trigger: t.kind,
       permalink: await this.slack.permalink(t.channel, t.root).catch(() => ""),
       requester,
+      reporter: reporterOf(t, thread, this.settings),
       request: t.kind === "mention" ? requestText(t.message.text, this.botUserId) : "",
       defaultRepo: this.settings.channelRepos?.[t.channelName],
       transcript: formatTranscript(thread, names, {
@@ -3746,6 +3780,10 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
       default_repo: task.defaultRepo ?? ""
     });
   }
+}
+function reporterOf(t, thread, s) {
+  const m = t.kind === "reaction" ? t.message : thread[0];
+  return m && (!m.bot_id || fromUser(m, s.userId, s.trustedApps)) ? m.user : undefined;
 }
 function isOpen(t) {
   return t.expectReply && !t.answered && Date.now() - t.postedAt < AWAIT_ANSWER_MS;
@@ -5395,6 +5433,10 @@ function composeWaitingList(snap, workspace, entries, workspaceOf) {
 
 // src/daemon/routing.ts
 var originThread = (bridge, origin) => origin && bridge.workspace === origin.workspace ? slackThreadFor(bridge, threadRef(origin.channel, origin.threadTs)) : undefined;
+function reporterPost(bridge, task, text) {
+  const thread = originThread(bridge, task);
+  return thread ? { text: task.reporter ? `<@${task.reporter}> ${text}` : text, thread } : undefined;
+}
 var agentUpdatesPostsIt = (e, s, agentUpdatesOn) => e.event === "Stop" && !!s.spawned && !s.role && agentUpdatesOn;
 
 // src/daemon/tail.ts
@@ -5820,6 +5862,14 @@ function newHost() {
         markdown: where.markdown
       });
     },
+    tellReporter: async (slackTask, text) => {
+      const task = findTask(slackTask);
+      const bridge = bridgeFor(task?.workspace);
+      const p = task && reporterPost(bridge, task, text);
+      if (!p)
+        throw new Error(`no thread to post in for Slack task "${slackTask}"`);
+      await bridge.post(p.text, { thread: p.thread });
+    },
     spawn: ({ slackTask, ...opts }) => {
       const task = slackTask ? findTask(slackTask) : undefined;
       if (slackTask && !task)
@@ -6148,7 +6198,11 @@ function startReport(pr, c, root, l) {
   };
 }
 async function report(args) {
-  const { values, positionals } = parse(args, { pr: { type: "string" }, summary: { type: "string" } });
+  const { values, positionals } = parse(args, {
+    pr: { type: "string" },
+    summary: { type: "string" },
+    "for-reporter": { type: "string" }
+  });
   const [step, verdict] = positionals;
   const usage = `usage: ${import_picocolors.default.cyan("remy report <step> pass|fail|fixed --pr <pr-url> --summary <one line>")}`;
   if (!step || !["pass", "fail", "fixed"].includes(verdict ?? "") || !values.summary || !/^https:\/\/github\.com\/.+\/pull\/\d+$/.test(values.pr ?? ""))
@@ -6160,6 +6214,7 @@ async function report(args) {
     step,
     verdict,
     summary: values.summary,
+    forReporter: values["for-reporter"],
     head: await headOf(values.pr),
     session,
     model: spawn?.model,
@@ -6785,7 +6840,7 @@ function buildTrace(want, w) {
   const reports = pr ? w.reports.filter((r) => r.pr === pr) : [];
   const loose = [];
   for (const r of reports) {
-    const a = reporterOf(r, agents);
+    const a = reporterOf2(r, agents);
     if (a)
       a.reports.push(r);
     else
@@ -6816,7 +6871,7 @@ function buildTrace(want, w) {
     reports: loose
   };
 }
-function reporterOf(r, agents) {
+function reporterOf2(r, agents) {
   if (r.kind)
     return;
   if (r.session)
