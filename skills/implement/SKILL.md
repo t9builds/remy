@@ -5,7 +5,7 @@ description: Build a change from a task to a ready PR the way it should land - g
 
 # Build a change
 
-You own a task from the brief to a ready pull request. The factory takes it from there: fresh reviewers judge it through three lenses (correctness, design, proof) in [../review/references/lenses.md](../review/references/lenses.md). Build to that bar from the start. Each thing they find costs a round.
+You own a task from the brief to a ready pull request. The factory takes it from there: fresh reviewers judge it through three lenses (flow, reach, upkeep) in [../review/references/lenses.md](../review/references/lenses.md). Build to that bar from the start. Each thing they find costs a round.
 
 Keep a todo list: the steps below, and at step 3 the playbook's steps copied in word for word. A step you skip stays on the list as `skip: <reason>`.
 

@@ -1,22 +1,38 @@
 # Review lenses
 
-One reviewer per lens. Each lens is a set of questions; a reviewer applies the ones the change makes relevant and skips the rest. A one-line bug fix needs no essay on architecture.
+One reviewer per lens. **Flow** and **reach** hunt bugs, each from its own side; **upkeep** covers everything else. Three reviewers who read the same diff the same way find the same bugs, so each lens starts with a list to work through that the others don't make. Each lens is a set of questions; a reviewer applies the ones the change makes relevant and skips the rest. A one-line bug fix needs no essay on architecture.
 
-## Correctness
+## Flow
 
-Does the change do what the intent says, on every path?
+Does the change do what the intent says, every time it runs? Start where the behavior starts (the request, the click, the job, the command) and follow it to its end.
 
-- **The claim.** Walk the intent's main path through the code. Does it actually happen? Is anything the intent promises missing, or anything added that it didn't ask for?
-- **Edges.** Empty, missing, null, very large, duplicate, out-of-order input. Off-by-one, encoding, time zones, type coercion.
-- **Failure paths.** Errors caught, passed on, or silently swallowed? What does the user see when it fails?
-- **State.** Races, stale reads, two writers to one piece of state. What happens if it runs twice, or a previous run crashed halfway?
-- **Security.** Untrusted input reaching a shell, SQL, a path, a template or `eval`. Missing auth or permission checks. Secrets in code, logs or errors. Trace the input to the sink and show it.
-- **Blast radius.** What the change breaks outside the diff: callers, a wire format, a stored file or column another version reads, a config key, a feature flag, another process reading the same bytes. Grep shows the callers; look where grep stops.
-- **The one fact.** Most changes that look risky are safe because of a single fact ("this only drops entries that are already dead"). Name it, and prove it by running the real code (a short script or test), or mark it unproven.
+**Your list:** every step the changed behavior takes, from trigger to last effect, across files. At each step ask what happens when it fails, when it runs a second time, and when something else changed the same state since the step before. The bugs only you find sit between two steps that are each correct alone.
 
-When you suspect a bug, trace the path that triggers it. "This could be null" is a finding only with the call chain that makes it null.
+- **The claim.** Walk the intent's main path through the code with a real example, value by value. Does it actually happen? Is anything the intent promises missing?
+- **Failure.** Each call that can fail: is the error handled, passed on, or silently swallowed? What is left half-done, and what does the user see?
+- **Again, late, at once.** The same thing runs twice, is retried after the world moved on, crashed halfway last time, or runs beside another writer of the same state. In a UI: a reload, Back, a second tab, a slow response.
+- **Edges that occur.** Empty, missing, duplicate, out-of-order or very large input, time zones, encodings: the ones this system really produces.
+- **Security.** Untrusted input reaching a shell, SQL, a path, a template or `eval`. Missing auth or permission checks, another tenant's id. Secrets in code, logs or errors. Trace the input to the sink and show it.
 
-## Design
+## Reach
+
+Does the change fit what it meets outside the diff? Start from the edges of the diff: every value that comes in, goes out or is left behind.
+
+**Your list:** every value, call, event, stored field and started thing that crosses the edge of the diff, with the code on the other side open. Go through the callers and the code that does a similar job but isn't in the diff. The bugs only you find are in files the diff doesn't show.
+
+- **What the other side really sends.** For each status, enum, field or format the change reads from an API, a queue, a database or a third party, open the code that produces it and compare the exact values. When it lives in another repo, look there: a checkout next to this one, or `gh`. This repo's types, mocks and fixtures only say what someone believed.
+- **Who relies on what changed.** Callers, other readers of a stored file or column, a wire format, a config key, a feature flag, an older version still running during a deploy. Grep shows the callers; look where grep stops.
+- **The paths not updated.** Where else is the same rule, status or case handled: a second switch, another entry point, a job that does the same work? Does each one still hold?
+- **What it starts, it ends.** Anything the change opens, schedules, locks or spawns: is it closed on every way out, cancel and failure included?
+- **Limits it doesn't own.** Sizes, rates, timeouts and required fields of the services it calls.
+
+## Upkeep
+
+Is the change built the way this repo builds, and can the next person trust its tests and docs?
+
+**Your list:** the repo's written rules that apply here, and each claim in the intent with the test that would fail if it were false. Two others trace the code for bugs, so don't. Report a bug when a rule, a test or a run shows you one.
+
+### Design
 
 Does the change fit the system it lands in, and is it as simple as it can be?
 
@@ -34,12 +50,10 @@ Does the change fit the system it lands in, and is it as simple as it can be?
   - *Importable internals*: a module's internals reachable from outside it, so callers import them and they become its interface.
 - **Complexity budget.** Abstractions with one caller, options for cases that don't exist, dead code, compatibility paths nobody needs. Look for the restructuring that makes whole branches or layers disappear, not only local cleanup. Simpler wins unless simpler is wrong; duplication beats the wrong abstraction.
 
-## Proof
+### Tests and docs
 
-Can you tell the change works from evidence, not from its author's word?
-
-- **Tests for the behavior.** New behavior has a test that would fail without it. A bug fix has a test that reproduces the bug. Tests assert behavior a user or caller sees, not implementation details that break on a refactor.
-- **Run it for real.** If the repo has a verification skill (`.claude/skills/verify-*/SKILL.md` or similar), follow it for the features the change touches: launch, drive, capture evidence, clean up. Otherwise run the change the way a user would: the command, the endpoint, the screen. Report what you ran and what you saw.
+- **Tests where a bug would hurt.** A bug fix has a test that fails without it. So does new behavior that moves money, grants access, changes or deletes data, or sends people a message. Tests assert behavior a user or caller sees, not implementation details that break on a refactor.
+- **Run it for real.** If the repo has a verification skill (`.claude/skills/verify-*/SKILL.md` or similar), follow it for the features the change touches: launch, drive, capture evidence, clean up. Otherwise run the change the way a user would: the command, the endpoint, the screen. Report what you ran and what you saw. Wrong behavior you see is a `bug`.
 - **The real thing, not a proxy.** Checks that read cached or derived state instead of the value itself; code that trusts a self-report or a summary instead of the output it describes.
-- **The record.** Docs, README, changelog, glossary or ADRs the repo's rules say a change like this updates. A user-facing feature the change adds or alters has its entry in the verification skill's feature map, and the entries it touches are still true.
+- **Docs that are now wrong.** A doc, comment, glossary entry, ADR or verification-skill entry this change makes false. Also one the repo's rules say a change like this adds.
 - **The checks.** A check that fails, a test that is skipped, flaky or newly disabled, a lint rule switched off to make it pass.
