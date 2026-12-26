@@ -181,7 +181,6 @@ finish() {
 
 # ──────────────────────────────────────────────────────────────────────────
 # STAGES — author this section. One stage() per step the human takes.
-# Replace the example below. Set TOTAL_STAGES to match the stages you write.
 # ──────────────────────────────────────────────────────────────────────────
 
 # keychain SERVICE VALUE — store a token where verify-remy (and Remy itself) reads it.

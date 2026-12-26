@@ -23,7 +23,7 @@ Be slow to dismiss correctness and security findings, even from one reviewer: th
 Every finding goes into exactly one, with a one-line reason:
 
 - **fix**: real, within the PR's scope, and the right fix is clear. Every `critical` and `warning` that survives the trace lands here unless it belongs in **decided** or **person**.
-- **decided**: real, but a judgment call: a policy or design choice, a scope trim, which of two reasonable ways, whether something deserves a guard. Make the call yourself. Take the option that is easiest to undo and closest to the repo's written decisions; if it changes code, it goes to the fixer with the fixes. The record says what you chose and why, so a person can revisit it after the merge.
+- **decided**: real, but the answer is a choice: policy or design, a scope trim, which of two reasonable ways, whether something deserves a guard. Make the call yourself. Take the option that is easiest to undo and closest to the repo's written decisions; if it changes code, it goes to the fixer with the fixes. The record says what you chose and why, so a person can revisit it after the merge.
 - **person**: critical, and only that (below). The change stops until someone decides.
 - **dismissed**: hypothetical, wrong, missing context, preference, or a nit. Nits are dismissed so rounds converge; an author who wants polish asks for it.
 

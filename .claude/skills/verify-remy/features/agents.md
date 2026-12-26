@@ -1,6 +1,6 @@
 # Agents
 
-The user asks the coordinator for work; it starts a background agent with `remy spawn` and says so. Remy itself posts what the agent does in the agent's thread (the DM, or the channel thread the task came from): `**<name>** finished its turn:\n\n<said>` with what it said after every turn, `*<name>* opened #N <title>` for its PR. Slack shows the turn rendered (bold, lists, code), but the harness reads only the message's `text` fallback, so it sees the literal `**`. When the turn ends on a question, Remy posts `❓ **<name>** asks:\n\n<question>\n\n_Reply here to answer._` and the user's answer in the thread goes back to the agent through the coordinator.
+The user asks the coordinator for work; it starts a background agent with `remy spawn` and says so. Remy itself posts what the agent does in the agent's thread (the DM, or the channel thread the task came from): what it said after every turn, its PR, and the question when a turn ends on one. The user's answer in the thread goes back to the agent through the coordinator.
 
 ## Sub-features
 

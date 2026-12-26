@@ -445,7 +445,7 @@ async function pinned() {
   console.log(`--- ${ts}\n${r.messages[0]?.text ?? "(gone)"}`);
 }
 
-/** Save what proves the step: the DM so far, the daemon's log, and the coordinator's screen, under evidence/<name>. */
+/** Save what proves the step: the DM so far, the daemon's log, and the coordinator's screen, under evidence/<run id>/<name>. */
 async function snap(args: string[]) {
   const run = mustRun();
   const name = args[0] ?? "snap";

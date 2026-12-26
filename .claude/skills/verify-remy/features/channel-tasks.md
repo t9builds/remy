@@ -1,6 +1,6 @@
 # Channel tasks
 
-In any channel the bot is in, the user mentions the bot in a thread's first message (or reacts to a message with the trigger emoji). Remy reacts 👀, hands the thread to the coordinator as a task, and the coordinator answers or starts work in that thread.
+In any channel the bot is in, the user mentions the bot in a message, top level or in a thread Remy doesn't already follow (or reacts to a message with the trigger emoji). Remy reacts 👀, hands the thread to the coordinator as a task, and the coordinator answers or starts work in that thread.
 
 ## Sub-features
 

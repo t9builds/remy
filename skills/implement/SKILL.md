@@ -9,7 +9,7 @@ You own a task from the brief to a ready pull request. The factory takes it from
 
 Keep a todo list: the steps below, and at step 3 the playbook's steps copied in word for word. A step you skip stays on the list as `skip: <reason>`.
 
-Decide judgment calls yourself and record them in the PR. Ask a person only when a wrong call would be irreversible, unsafe, about money or access, or would break others. When a question is about a fact you can observe by running something (behavior, output, timing), run it and let the result decide.
+Make the choices yourself and record them in the PR. Ask a person only when a wrong call would be irreversible, unsafe, about money or access, or would break others. When a question is about a fact you can observe by running something (behavior, output, timing), run it and let the result decide.
 
 ## 1. Say what you're building
 
@@ -63,5 +63,3 @@ Commit in the order the playbook gives, each commit one step that passes its che
 Your part ends at the ready PR: the factory reviews, verifies and merges it. In a repo without `.remy/factory.ts`, a person takes it from there.
 
 Done when the PR (new or existing) is open and ready, and its head is your last commit.
-
-The playbooks and principles are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `poteto-mode`, `architect`, `tdd` and principle skills by Lauren Tan (MIT).

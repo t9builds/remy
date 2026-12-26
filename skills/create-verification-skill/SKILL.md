@@ -71,4 +71,4 @@ Open a PR with the skill, so the repo's own factory reviews it. Tell the user:
 - the features it maps, and the one you proved
 - what the factory's review now checks for: a PR that adds or changes a feature also updates its map entry
 
-Adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `create-verification-skill` by Lauren Tan (MIT); the feature-map example is pstack's own.
+Adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `create-verification-skill` by Lauren Tan (MIT); so is the feature-map example.

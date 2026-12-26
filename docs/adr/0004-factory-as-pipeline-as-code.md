@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> The sample shows the shape, not today's API: every `env` must also be listed in `environments`, and the detectors are `cloudbuild` and `command`. A GitHub Deployments detector was never built.
+
 # The factory runs a pipeline defined as code in the repo; skills do the work
 
 The factory is an extension that takes a change from "agent says it's done" to "verified on production". Each repo defines its pipeline in `<repo>/.remy/factory.ts`, committed with the code, so the development cycle is versioned, reviewed and shared like everything else. A pipeline is a list of steps of four kinds:

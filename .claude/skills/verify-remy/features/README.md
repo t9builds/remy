@@ -2,16 +2,8 @@
 
 What a user does with Remy, one file per feature, each with how to drive it through `harness.ts` and what proves it works. Read the feature files a change touches, and drive every entry point they list.
 
-## Baseline
-
-- A run from `harness.ts launch --coordinator`, and `harness.ts doctor` all ✓.
-- `T0`: the ts `say` printed for your first message, or the run's start. Pass `--after` with a ts from this run.
-- The bot's ID and yours: `harness.ts accounts`.
-
 ## Conventions
 
-- The daemon's wording is code: match it exactly. The coordinator's is its own: match its meaning.
-- Snap evidence after each feature: `harness.ts snap <feature-id>`.
 - A journey that can't reach its end state is a `fail`, with the step that stopped and why. A weaker journey that passes proves nothing.
 
 ## Features
