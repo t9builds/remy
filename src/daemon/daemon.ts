@@ -23,6 +23,7 @@ import { coordinatorTools } from "../link/coordinator-tools";
 import { type DaemonStatus, type LinkEvent, RESTART_EXIT, type Request } from "../link/protocol";
 import { LinkServer } from "../link/server";
 import type { Messenger, Sink } from "../messengers/messenger";
+import { findTask, spawnFromTask } from "../messengers/slack/task";
 import { describeMessengers, type Off, openWorkspaces } from "../messengers/workspaces";
 import type { Config } from "../sdk/config";
 import type { EventName, Events, PostOptions, SessionRef } from "../sdk/extension";
@@ -510,7 +511,12 @@ function newHost() {
         markdown: where.markdown,
       });
     },
-    spawn: (opts) => spawnAgent(opts),
+    spawn: ({ slackTask, ...opts }) => {
+      const task = slackTask ? findTask(slackTask) : undefined;
+      // Without its files (~/.remy/tasks was cleaned up) the agent still has the PR and its own prompt to go by.
+      if (slackTask && !task) log("no Slack task", slackTask, "for", opts.task);
+      return spawnAgent({ ...opts, ...(task && spawnFromTask(task, opts)) });
+    },
     close: async (name, opts) => {
       const s = lastSnapshot?.sessions.find((x) => x.name === name) ?? (await agents(0)).find((r) => r.name === name);
       if (!s) throw new Error(`no session named "${name}"`);

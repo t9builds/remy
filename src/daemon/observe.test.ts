@@ -63,7 +63,8 @@ describe("events from snapshots", () => {
   });
 
   test("hook events: a stop, a stop on a question, an exit", () => {
-    const ref = sessionRef(view(), "work");
+    const ref = sessionRef(view({ slackTask: "C1-17" }), "work");
+    expect(ref.slackTask).toBe("C1-17");
     const ev = (over: Partial<RemyEvent>): RemyEvent => ({ ts: 1, event: "Stop", session_id: "s1", ...over });
     expect(hookEvents(ev({ last: "Done, PR is up." }), ref).map((e) => e.name)).toEqual(["session.stopped"]);
     const asks = hookEvents(ev({ last: "Stream the CSV, or a background job?" }), ref);

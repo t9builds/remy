@@ -39,6 +39,10 @@ _Avoid_: restart, respawn (Claude Code's `respawn` restarts a process on a new v
 What Remy's agents did for a PR, or one agent did, read from Claude Code's transcripts: tools, skills, subagents, tokens, cost and verdicts. `remy trace` shows it.
 _Avoid_: log, history
 
+**Slack task**:
+Work the user started from a Slack channel thread, by mentioning the bot or with the trigger emoji. Remy saves the thread as it was, with its attachments, and everyone who works on the change reads it: the agent that makes it and the factory's agents that check and fix it ([ADR-0022](docs/adr/0022-factory-agents-read-the-slack-thread.md)).
+_Avoid_: ticket, issue; report (what `remy report` sends)
+
 **Waiting list**:
 The one list of everything that needs the user now, most urgent first. `/queue` and `remy queue` show it; in code and docs it's the waiting list.
 _Avoid_: queue, inbox, notifications

@@ -846,3 +846,47 @@ export default defineFactory({ autonomy: "merge", models: { review: { model: "so
   ]);
   expect(saved()[run.pr]!.agent).toMatchObject({ name: "x", model: "sonnet", effort: "max" });
 });
+
+test("every agent of a run gets the Slack task its PR came from, and a run started over keeps it", async () => {
+  const root = repo("slack-task", GOOD);
+  const config = { ...DEFAULTS, autonomy: "merge" as const, extensions: { repos: [root] } };
+  const url = "https://github.com/acme-corp/api/pull/71";
+  const sessions = [ref({ cwd: root, slackTask: "C1-17", pr: { ...pr, url, number: 71 } })];
+  const reports: Report[] = [];
+  const detail: PrDetail = {
+    state: "OPEN",
+    draft: false,
+    review: "",
+    ci: "pass",
+    failing: [],
+    head: "aaa",
+    lines: 1,
+    files: [],
+    allFiles: true,
+  };
+  spawns.length = 0;
+  const { h } = await hostWith(config, sessions, { pr: async () => detail, reports: () => reports });
+  await h.emit("tick", { at: 1 });
+  expect(spawns.at(-1)).toMatchObject({ role: "factory", step: "review", slackTask: "C1-17" });
+
+  reports.push({ pr: url, at: Date.now() + 1, step: "review", verdict: "fail", summary: "wrong view", head: "aaa" });
+  await h.emit("tick", { at: 2 });
+  await h.emit("tick", { at: 3 });
+  expect(spawns.at(-1)).toMatchObject({ step: "fix", slackTask: "C1-17" });
+
+  // Its session is gone when you start the PR again by hand: the thread it came from is still known.
+  sessions.length = 0;
+  reports.push({ pr: url, at: Date.now() + 2, step: "fix", verdict: "fail", summary: "needs you", head: "aaa" });
+  await h.emit("tick", { at: 4 });
+  const start = {
+    number: 71,
+    title: "Fix login",
+    repo: "acme-corp/api",
+    repoDir: root,
+    branch: "fix",
+    workspace: "work",
+  };
+  reports.push({ pr: url, at: Date.now() + 60_000, step: "", kind: "start", head: "aaa", start });
+  await h.emit("tick", { at: 5 });
+  expect(spawns.at(-1)).toMatchObject({ step: "review", slackTask: "C1-17" });
+});

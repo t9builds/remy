@@ -58,6 +58,8 @@ export type SessionRef = {
   spawned: boolean;
   /** What it's for: an agent's task, else the session's first prompt. */
   about?: string;
+  /** The id of the Slack task it was started for, when it was started from a Slack thread. */
+  slackTask?: string;
   /** Set for an agent started with a `role` (e.g. the factory's step agents). */
   role?: string;
   /** As last seen: idle, busy, waiting, or ended (a background session whose process is gone). */
@@ -200,7 +202,8 @@ export interface Remy {
    * Start a background agent, as `remy spawn` does. `prompt` replaces `spawnTemplate` with a whole prompt of your own;
    * `role` marks an agent that reports through `remy report` rather than its own PR, and keeps it off the waiting list.
    * `step` picks its model and effort (default "implement"): `models` (a repo's own, say) over yours in `config.models`,
-   * over Remy's defaults.
+   * over Remy's defaults. `slackTask` starts it for a Slack task (a session's `slackTask`): it gets the thread, and
+   * reports there unless it has a `prompt` of its own.
    */
   spawn(opts: {
     repo: string;
@@ -213,6 +216,7 @@ export interface Remy {
     pr?: string;
     step?: string;
     models?: SessionModels;
+    slackTask?: string;
   }): Promise<SpawnResult>;
   /**
    * Close a session: `claude rm` (session and worktree), or `claude stop` when the worktree has work left. Returns

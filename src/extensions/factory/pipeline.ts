@@ -70,6 +70,8 @@ export type Run = {
   session: string;
   workspace: string;
   about?: string;
+  /** The Slack task the change was made for; every agent of the run gets its thread (ADR-0022). */
+  slackTask?: string;
   /** The head commit the run is checking. */
   head: string;
   /** Index of the current step. */

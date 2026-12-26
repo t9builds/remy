@@ -1,5 +1,5 @@
 /** `remy spawn`: start a background agent, for the coordinator or by hand. */
-import { loadTask, taskPrompt } from "../../messengers/slack/task";
+import { loadTask, spawnFromTask } from "../../messengers/slack/task";
 import { spawnAgent } from "../../sessions/spawn";
 import { parse } from "../args";
 import { pc } from "../ui";
@@ -25,8 +25,7 @@ export async function spawn(args: string[]) {
     name: values.name,
     worktree: values["no-worktree"] ? false : undefined,
     permissionMode: values.mode,
-    taskText: slack && taskPrompt(slack, task),
-    slack: slack && { workspace: slack.workspace, channel: slack.channel, threadTs: slack.threadTs, task: slack.id },
+    ...(slack && spawnFromTask(slack, { task })),
   });
   console.log(JSON.stringify(r, null, 2));
 }
