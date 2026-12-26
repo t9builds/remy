@@ -167,4 +167,14 @@ describe("link", () => {
   test("askDaemon is undefined with no daemon", async () => {
     expect(await askDaemon(socketPath(), "status", undefined, 500)).toBeUndefined();
   });
+
+  test("askDaemon rejects with the error the daemon answers", async () => {
+    const path = socketPath();
+    await server(path, {
+      request: async () => {
+        throw new Error("nope");
+      },
+    });
+    await expect(askDaemon(path, "status")).rejects.toThrow("nope");
+  });
 });

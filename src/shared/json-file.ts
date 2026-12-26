@@ -1,4 +1,4 @@
-/** JSON files in ~/.remy: read with a fallback, written atomically and private to the user. */
+/** JSON and JSONL files: read with a fallback; Remy's own in ~/.remy are written atomically and private to the user. */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { REMY_DIR } from "./paths";
 
