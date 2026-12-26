@@ -16,7 +16,6 @@ import { discover, type ExtensionHost, importExtension } from "./host";
 
 const USER_EXTENSIONS = join(REMY_DIR, "extensions");
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 16); don't add to it
 export async function loadExtensions(
   host: ExtensionHost,
   config: Config,
@@ -39,10 +38,12 @@ export async function loadExtensions(
   };
   for (const { name, path } of discover(userDir)) await fromFile(name, path);
   for (const r of trustedRepos(config)) {
-    if (r.root === undefined) host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
-    else
-      for (const { name, path } of discover(join(r.root, ".remy", "extensions")))
-        await fromFile(`${r.repo}/${name}`, path);
+    if (r.root === undefined) {
+      host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
+      continue;
+    }
+    for (const { name, path } of discover(join(r.root, ".remy", "extensions")))
+      await fromFile(`${r.repo}/${name}`, path);
   }
   for (const pkg of config.extensions?.packages ?? []) {
     let path: string;

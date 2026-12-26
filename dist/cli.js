@@ -2506,11 +2506,12 @@ async function loadExtensions(host, config, { builtins = BUILTINS, userDir = USE
   for (const { name, path } of discover(userDir))
     await fromFile(name, path);
   for (const r of trustedRepos(config)) {
-    if (r.root === undefined)
+    if (r.root === undefined) {
       host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
-    else
-      for (const { name, path } of discover(join7(r.root, ".remy", "extensions")))
-        await fromFile(`${r.repo}/${name}`, path);
+      continue;
+    }
+    for (const { name, path } of discover(join7(r.root, ".remy", "extensions")))
+      await fromFile(`${r.repo}/${name}`, path);
   }
   for (const pkg of config.extensions?.packages ?? []) {
     let path;
