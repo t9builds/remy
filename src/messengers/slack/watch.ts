@@ -10,7 +10,7 @@
  * A trigger goes into `undelivered` before its task starts and leaves once the task_request is out, so the cursors
  * moving past it never lose it: a look that times out, a failed start, or a daemon stopped mid-look retries it.
  */
-import { fromUser, type Slack, type SlackMessage } from "./client";
+import { fromUser, isTransient, type Slack, type SlackMessage } from "./client";
 
 export type WatchState = {
   /** Per channel: newest top-level ts seen, and per thread root the last reply ts read. */
@@ -107,6 +107,7 @@ export class ChannelWatcher {
     try {
       items = await this.slack.reactedBy(this.opts.me, 20);
     } catch (e: any) {
+      if (isTransient(e)) return this.opts.log("reactions.list failed, the next look retries it:", e?.message ?? e);
       // Without reactions:read (or if Slack refuses it for a bot token) the emoji still works on top-level messages.
       this.reactionsOff = true;
       this.opts.log("reactions.list unavailable; the emoji trigger works on top-level messages only:", e?.message ?? e);

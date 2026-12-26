@@ -27,6 +27,10 @@ Any Claude Code session on the user's machine, whoever started it.
 A background session Remy started for a task.
 _Avoid_: worker, bot
 
+**Models**:
+The model and effort each session Remy starts runs on (`claude --model`, `--effort`), chosen by the step it is for: a pipeline step's name, `fix`, `resolve`, or `implement` and `coordinator` for the two kinds Remy starts outside a pipeline. A repo's `factory.ts` wins over your config, which wins over Remy's defaults ([ADR-0019](docs/adr/0019-remy-picks-each-sessions-model.md)).
+_Avoid_: tier, profile
+
 **Resume**:
 Continue an agent's own session in the background after it got stuck or its process ended, with its history, branch, worktree and uncommitted edits, under the same id and name. `remy resume` does it for one agent; `remy start` for every unfinished one.
 _Avoid_: restart, respawn (Claude Code's `respawn` restarts a process on a new version), retry (the factory's, which starts a new agent)
@@ -106,6 +110,10 @@ _Avoid_: test script, e2e suite
 **Feature map**:
 The folder `features/` inside a verification skill: an index and one file per user-facing feature, saying how to reach it, how to drive it and what end state proves it works.
 _Avoid_: test plan, coverage list
+
+**Final check**:
+The one extra round of an until-clean step after its last allowed round of fixes: a fresh agent checks those fixes, and if it still fixes something, a person decides.
+_Avoid_: release check, last round
 
 **Release check**:
 An agent step that decides whether a verified change goes to production on its own or waits for a person.

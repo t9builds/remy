@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../sdk/config";
-import { compactEnv, compactPct, DEFAULTS, workspaceFor } from "./config";
+import { compactEnv, compactPct, configModels, DEFAULTS, workspaceFor } from "./config";
 
 const config = (workspaces: Config["workspaces"]): Config => ({ ...DEFAULTS, workspaces });
 const work = {
@@ -66,6 +66,17 @@ test("configs from before 0.6 move their flat messenger fields under slack / tel
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("repoRoots written with ~ are loaded as absolute folders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-cfg-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ repoRoots: ["~/work", "/srv/repos"] }));
+  const r = Bun.spawnSync(
+    ["bun", "-e", 'console.log(JSON.stringify(require("./src/config/config").loadConfig().repoRoots))'],
+    { env: { ...process.env, REMY_DIR: dir } },
+  );
+  expect(JSON.parse(r.stdout.toString())).toEqual([at("work"), "/srv/repos"]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("compactPct accepts a whole percentage from 1 to 100", () => {
   expect(compactPct(50)).toBe(50);
   expect(compactPct("60")).toBe(60);
@@ -107,4 +118,13 @@ test("`remy setup` stops at a config.json with a syntax error and leaves the fil
   const { out, after } = withConfig(TRAILING_COMMA, setup);
   expect(out).toMatch(/^refused: .*config\.json can't be read/);
   expect(after).toBe(TRAILING_COMMA);
+});
+
+test("models in config.json are checked where a session is started, and a mistake names the setting", () => {
+  expect(configModels(DEFAULTS)).toBeUndefined();
+  const models = { review: { model: "sonnet" }, default: { effort: "high" as const } };
+  expect(configModels({ ...DEFAULTS, models })).toEqual(models);
+  expect(() => configModels({ ...DEFAULTS, models: { review: { effort: "hgih" } } } as never)).toThrow(
+    "config.json: models.review.effort is one of low, medium, high, xhigh, max",
+  );
 });

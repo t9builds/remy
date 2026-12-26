@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> A conflict the resolver found nothing to resolve in isn't sent to it again, or counted: [ADR-0021](0021-resolver-pass-outweighs-a-stale-conflict-flag.md).
+
 # The factory resolves a PR's conflicts with its base, and its agents re-sync when the branch moves
 
 On a stack of three PRs in the factory (each based on the branch of the PR below it), two things stopped the pipeline that an agent could have handled:

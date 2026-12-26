@@ -1,5 +1,5 @@
 /** The shape of ~/.remy/config.json. Extensions read it as `remy.config`; config/config.ts loads and saves it. */
-import type { Level } from "./factory";
+import type { Level, SessionModels } from "./factory";
 
 export type Transport = "poll" | "socket";
 
@@ -131,6 +131,12 @@ export type Config = {
   autonomy: Level;
   /** Factory agents (verifiers, checks) running at once, on your subscription. */
   maxFactoryAgents: number;
+  /**
+   * Model and effort for the sessions Remy starts, by step: "implement", "coordinator", a factory step's name, "fix",
+   * "resolve", or "default" for the rest. Over Remy's defaults (shared/models.ts); a repo's factory.ts `models` beats
+   * these. E.g. `{ "verify-dev": { model: "sonnet" }, "default": { effort: "high" } }`.
+   */
+  models?: SessionModels;
   /** Extensions beyond your own in ~/.remy/extensions (extension-host/load.ts). */
   extensions?: {
     /** Repos whose .remy/extensions run in your daemon: paths, or names under `repoRoots`. */

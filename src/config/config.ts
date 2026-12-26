@@ -3,6 +3,7 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { Config, MessengerKind, Workspace } from "../sdk/config";
+import { modelErrors } from "../sdk/factory";
 import { ensureDir, writeJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 
@@ -52,6 +53,16 @@ export function compactEnv(
   return pct && !shell.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(pct) } : {};
 }
 
+/**
+ * Your `models`, checked: a mistake fails the session about to start with the setting it is about, rather than leave
+ * the session on a model you didn't choose.
+ */
+export function configModels(config: Config) {
+  const errors = modelErrors("models", config.models);
+  if (errors.length) throw new Error(`${PATHS.config}: ${errors.join("; ")}`);
+  return config.models;
+}
+
 export function expandHome(p: string) {
   return resolve(p.trim().replace(/^~(?=$|\/)/, homedir()));
 }
@@ -76,6 +87,7 @@ export function loadConfig(): Config {
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
   config.workspaces = config.workspaces.map(migrateWorkspace);
+  config.repoRoots = config.repoRoots.map(expandHome);
   delete (config as any).slackUserId;
   return config;
 }

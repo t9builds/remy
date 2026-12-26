@@ -37,6 +37,33 @@ test("showWaitingList keeps the old message after an edit fails for another reas
   expect(offline.calls).toEqual(["update old b"]);
 });
 
+test("showWaitingList: a failed post is retried by the next refresh, not thrown at the other workspaces", async () => {
+  const { m } = messenger(async () => {
+    throw new Error("slack chat.update: message_not_found");
+  });
+  m.post = async () => {
+    throw new Error("Unable to connect");
+  };
+  expect(await showWaitingList(m, undefined, "a", quiet)).toBeUndefined();
+  expect(await showWaitingList(m, { id: "old", text: "a" }, "b", quiet)).toEqual({ id: "old", text: "a" });
+});
+
+test("showWaitingList over two apps: retried while one is out of reach, posted anew only when the rest is gone", async () => {
+  const same = new Error("telegram editMessageText: 400 Bad Request: message is not modified");
+  const gone = new Error("telegram editMessageText: 400 Bad Request: message to edit not found");
+  const offline = new Error("Unable to connect");
+  const after = async (...errors: Error[]) => {
+    const { m } = messenger(async () => {
+      throw new AggregateError(errors, errors.map((e) => e.message).join("; "));
+    });
+    return showWaitingList(m, { id: "old", text: "a" }, "b", quiet);
+  };
+  expect(await after(offline, same)).toEqual({ id: "old", text: "a" });
+  expect(await after(offline, gone)).toEqual({ id: "old", text: "a" });
+  expect(await after(same)).toEqual({ id: "old", text: "b" });
+  expect(await after(gone, same)).toEqual({ id: "new", text: "b" });
+});
+
 const view = (name: string, over: Partial<SessionView> = {}): SessionView => ({
   sessionId: `id-${name}`,
   name,

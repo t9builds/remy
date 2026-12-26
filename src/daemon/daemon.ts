@@ -388,7 +388,7 @@ async function digest() {
 
 // ---------- Waiting list ----------
 
-type WaitingListState = Record<string, { id: string; text: string }>;
+type WaitingListState = Record<string, { id: string; text: string } | undefined>;
 let waitingListRun = Promise.resolve();
 
 const WAITING_LIST_AFTER_EVENT_MS = 10_000;

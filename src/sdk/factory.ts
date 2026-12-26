@@ -51,9 +51,12 @@ export type AgentStep = {
   env?: string;
   /** Always a fresh agent that didn't write the change. Only `true` is supported (ADR-0005). */
   fresh?: true;
-  /** "until-clean": after a `fixed` report, a fresh agent takes the step again until one reports `pass`. */
+  /** "until-clean": after a `fixed` report, a fresh agent takes the step again until one reports `pass` (see `maxRounds`). */
   repeat?: "once" | "until-clean";
-  /** Most rounds of an "until-clean" step before it waits for you. Default 3. */
+  /**
+   * Most rounds of an "until-clean" step that may fix. One more round checks the last one's fixes; if it still fixes
+   * something, the step waits for you. Default 3.
+   */
   maxRounds?: number;
   onFail?: OnFail;
   /** ADR-0004's spelling of `onFail: "ask-human"` for a step whose `fail` means "a person should look". */
@@ -144,7 +147,7 @@ export type Conflicts = {
   skill?: string;
   /** What to tell the resolver besides the skill, e.g. how to run the checks. */
   instructions?: string;
-  /** Most resolutions in one run before it waits for you. Default 3. */
+  /** Most resolutions in one run before it waits for you; finding nothing to resolve doesn't count. Default 3. */
   maxRounds?: number;
   /** Minutes the resolver may take before it counts as stuck. Default 60. */
   timeoutMinutes?: number;
@@ -153,9 +156,68 @@ export type Conflicts = {
 /** The step name the conflict resolver reports as: `remy report resolve …`. */
 export const RESOLVER = "resolve";
 
+/** Claude Code's effort levels (`claude --effort`), lowest first. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/** What a session Remy starts runs on: `claude --model <model> --effort <effort>`. A field left out falls through. */
+export type SessionModel = {
+  /** An alias such as "opus" or "sonnet", or a model's full name. */
+  model?: string;
+  effort?: Effort;
+};
+
+/**
+ * Model and effort by step: an agent step's name ("review", "verify-dev"), "fix" for the fixer, "resolve" for the
+ * conflict resolver, and "default" for any step not named. In ~/.remy/config.json also "implement" (an agent you or
+ * the coordinator start) and "coordinator".
+ */
+export type SessionModels = Record<string, SessionModel>;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** What's wrong with one step's `{ model, effort }`, under `at` (e.g. "models.review"). */
+function sessionModelErrors(at: string, m: unknown): string[] {
+  if (!isObject(m)) return [`${at}: an object like { model: "opus", effort: "high" }`];
+  const errors = Object.keys(m)
+    .filter((k) => k !== "model" && k !== "effort")
+    .map((k) => `${at}: unknown setting "${k}"; it takes model and effort`);
+  // A flag-like or spaced value would reach `claude` as another option.
+  if (m.model !== undefined && !(typeof m.model === "string" && /^[^\s-]\S*$/.test(m.model)))
+    errors.push(`${at}.model is a model alias or name, like "opus" or "claude-opus-5-5"`);
+  if (m.effort !== undefined && !EFFORTS.includes(m.effort as Effort))
+    errors.push(`${at}.effort is one of ${EFFORTS.join(", ")}`);
+  return errors;
+}
+
+/** What's wrong with a `models` setting, in ~/.remy/config.json or a repo's factory.ts; `key` is where it sits. */
+export function modelErrors(key: string, models: unknown): string[] {
+  if (models === undefined) return [];
+  if (!isObject(models)) return [`${key}: an object of step name → { model, effort }`];
+  return Object.entries(models).flatMap(([step, m]) => sessionModelErrors(`${key}.${step}`, m));
+}
+
+/** A factory's `models` may name only the sessions it starts: its agent steps, the fixer and the resolver. */
+function factoryModelErrors(f: Factory): string[] {
+  if (!isObject(f.models)) return modelErrors("models", f.models);
+  const steps = new Set([...f.steps.flatMap((s) => (s?.kind === "agent" ? [s.name] : [])), FIXER, RESOLVER, "default"]);
+  const unknown = Object.keys(f.models)
+    .filter((k) => !steps.has(k))
+    .map(
+      (k) =>
+        `models.${k}: no agent step "${k}"; a factory sets models for its agent steps, "${FIXER}", "${RESOLVER}" and "default"`,
+    );
+  return [...unknown, ...modelErrors("models", f.models)];
+}
+
 export type Factory = {
   /** The most the team allows Remy to do in this repo; your own `autonomy` may lower it. Default "notify". */
   autonomy?: Level;
+  /**
+   * Model and effort for the sessions this factory starts, by step name, over yours in ~/.remy/config.json and Remy's
+   * defaults; e.g. `{ review: { effort: "max" }, "verify-dev": { model: "sonnet" } }`.
+   */
+  models?: SessionModels;
   environments?: Record<string, Environment>;
   /** How red CI and failed steps are fixed before the merge; `false` holds them for you instead. */
   fixer?: Fixer | false;
@@ -217,6 +279,7 @@ export function validate(f: Factory): string[] {
     errors.push(`autonomy "${f.autonomy}" isn't one of ${LEVELS.join(", ")}`);
   errors.push(...helperErrors("fixer", f.fixer, "/remy:fix", "the fixer"));
   errors.push(...helperErrors("conflicts", f.conflicts, "/remy:resolve", "resolving"));
+  errors.push(...factoryModelErrors(f));
   const cx = f.conflicts;
   if (cx && typeof cx === "object" && cx.strategy !== undefined && !["merge", "rebase"].includes(cx.strategy))
     errors.push('conflicts: strategy is "merge" or "rebase"');

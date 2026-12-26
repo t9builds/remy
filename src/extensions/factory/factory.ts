@@ -54,6 +54,16 @@ export const isReady = (s: SessionRef) =>
 /** A step agent or fixer that no run has as its current agent. Sessions without the factory's role are never one. */
 const isOrphan = (s: SessionRef, current: Set<string>) => s.role === "factory" && !current.has(s.name);
 
+/**
+ * Whether `head` is nothing new to a run: the commit it checked, or the fixes its last agent reported. A run held right
+ * after an agent pushed still has the head that agent started on, and the factory's own push must not restart it. Only
+ * `fixed` says the agent pushed: with any other verdict, a new head in its report is someone else's push.
+ */
+const hasSeen = (run: Run, head?: string) => {
+  const last = run.reports.at(-1);
+  return run.head === head || (last?.verdict === "fixed" && last.head === head);
+};
+
 export default (remy: Remy) => createFactory()(remy);
 
 /** The factory extension; `world` and `pickup` replace parts of the real gh/gcloud/claude world, for tests. */
@@ -148,8 +158,10 @@ export const createFactory =
             role: "factory",
             pr: run.pr,
             worktree: true,
+            step: step.name,
+            models: loaded.get(run.repoDir)?.factory?.models,
           });
-          return { name: r.name, id: r.id };
+          return { name: r.name, id: r.id, model: r.model, effort: r.effort };
         } catch (e: any) {
           if (spawnHitUsageLimit(String(e?.message))) backoffUntil = Date.now() + BACKOFF_MS;
           throw e;
@@ -231,8 +243,8 @@ export const createFactory =
         for (const s of remy.sessions().filter(isReady)) {
           const pr = s.pr!;
           const had = runs[pr.url];
-          // A held or finished run starts over once its PR has new commits.
-          if (had && (isActive(had) || had.head === pr.head)) continue;
+          // A held or finished run starts over once its PR has new commits that aren't the factory's own.
+          if (had && (isActive(had) || hasSeen(had, pr.head))) continue;
           const root = repoRootOf(s.cwd);
           await startRun({
             pr: pr.url,
