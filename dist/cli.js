@@ -670,9 +670,11 @@ function turnText(name, last, question) {
     return;
   let cut = said;
   if (said.length > MAX_LAST) {
-    let kept = `${said.slice(0, MAX_LAST)}\u2026`;
+    let kept = question ? `\u2026${said.slice(-MAX_LAST)}` : `${said.slice(0, MAX_LAST)}\u2026`;
     if ((kept.match(/```/g)?.length ?? 0) % 2)
-      kept += "\n```";
+      kept = question ? `\`\`\`
+${kept}` : `${kept}
+\`\`\``;
     cut = `${kept}
 
 _(cut; \`claude logs ${name}\` has all of it)_`;
@@ -4315,7 +4317,7 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 
 // src/sessions/events.ts
 import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
-var MAX_BYTES = 5 * 1024 * 1024;
+var MAX_BYTES = 10 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
   ensureDir();
@@ -6745,7 +6747,7 @@ async function runHook() {
     session_id: input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
-    last: trim(input.last_assistant_message, 1500),
+    last: trim(input.last_assistant_message, 3000, 1500),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode
   };
@@ -6786,10 +6788,10 @@ function answered(input) {
   return Object.entries(answers).map(([q, a]) => `${q} \u2192 ${a}`).join(`
 `);
 }
-function trim(s, n) {
+function trim(s, n, end = 0) {
   if (typeof s !== "string" || !s)
     return;
-  return s.length > n ? `${s.slice(0, n)}\u2026` : s;
+  return s.length > n + end ? `${s.slice(0, n)}\u2026${s.slice(s.length - end)}` : s;
 }
 
 // src/cli/setup.ts
