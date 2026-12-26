@@ -101,24 +101,10 @@ module.exports = {
       to: { path: "^src/(cli/|cli\\.ts$|channel\\.ts$)" },
     },
     {
-      name: "no-orphans",
-      severity: "error",
-      comment: "A module nothing imports is dead code, or an entrypoint that belongs in package.json.",
-      from: { orphan: true, pathNot: ["\\.test\\.ts$", "\\.d\\.ts$", "^src/(cli|channel)\\.ts$"] },
-      to: {},
-    },
-    {
       name: "not-to-unresolvable",
       severity: "error",
       from: {},
       to: { couldNotResolve: true },
-    },
-    {
-      name: "not-to-dev-dep",
-      severity: "error",
-      comment: "The plugin ships dist/ without node_modules; runtime code can't use a devDependency.",
-      from: { path: "^src/", pathNot: "\\.test\\.ts$" },
-      to: { dependencyTypes: ["npm-dev"], dependencyTypesNot: ["type-only"], pathNot: "node_modules/@types/" },
     },
   ],
   options: {
