@@ -75,5 +75,6 @@ what you couldn't exercise against real Slack, Telegram, gh or Claude Code.
 
 - A decision with real alternatives: a new ADR in `docs/adr/`, numbered after the highest one.
 - A new domain term: `GLOSSARY.md`.
-- What users see or configure, including the extension API: `README.md`.
+- What users see or configure, including the extension API: `docs/` (setup, usage, configuration, factory, linear,
+  extensions). `README.md` stays a short overview that links there.
 - The coordinator's behavior: `coordinator.md`, its system prompt.

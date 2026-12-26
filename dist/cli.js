@@ -6440,7 +6440,7 @@ function daemonCheck(s) {
       label: "remy daemon running",
       ok: false,
       optional: true,
-      hint: "`remy start` starts it, or run it as a service (README \u2192 Run the daemon as a service)"
+      hint: "`remy start` starts it, or run it as a service (docs/setup.md \u2192 Run the daemon as a service)"
     };
   const label = `remy daemon ${s.version} running (pid ${s.pid}${s.coordinator ? ", coordinator connected" : s.held ? `, ${s.held} held for the coordinator` : ""})`;
   const why = s.version !== VERSION ? `remy ${VERSION} is installed` : s.config !== configStamp() ? "the config changed since it started" : "";
