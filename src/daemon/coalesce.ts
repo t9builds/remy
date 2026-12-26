@@ -1,6 +1,5 @@
-/** Batches the daemon's refreshes: requests for the same delay in the meantime share one run. */
+/** Batches the daemon's refreshes: `run` goes `ms` after the first call for that delay, and calls for the same delay in between share it. */
 
-/** Calls `run` `ms` after the first call for that delay; calls with the same delay in between share it. */
 export function coalesce(run: () => void) {
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
   return (ms: number) => {

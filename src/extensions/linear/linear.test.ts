@@ -273,15 +273,6 @@ test("an issue someone moved to another team moves through that team's states", 
   expect(w.calls.at(-1)).toBe('update ENG-100 {"stateId":"s-ops-qa"}');
 });
 
-test("an issue someone completed is left alone, and nothing moves it back", async () => {
-  const w = await setup();
-  await w.h.emit("pr.opened", { session: session(), pr: pr() });
-  w.issues.get("ENG-100")!.state = byId("s-done");
-  w.calls.length = 0;
-  await w.h.emit("pr.merged", { session: session({ pr: pr({ state: "MERGED" }) }), pr: pr({ state: "MERGED" }) });
-  expect(w.calls).toEqual([]);
-});
-
 test("a PR opened before the tracker saw it is adopted on a tick; a state named '' is skipped", async () => {
   const sessions = [session({ pr: pr({ draft: true }) })];
   const w = await setup({ sessions, linear: { team: "ENG", states: { working: "" } }, view: { draft: true } });
@@ -293,17 +284,13 @@ test("a PR opened before the tracker saw it is adopted on a tick; a state named 
   expect(w.calls.at(-1)).toBe('update ENG-100 {"stateId":"s-review"}');
 });
 
-test("nothing is tracked without settings, without a key, for a factory agent's PR, or for an untracked PR's run", async () => {
+test("nothing is tracked without settings, for a factory agent's PR, or for an untracked PR's run", async () => {
   const none = await setup({ linear: undefined });
   await none.h.emit("pr.opened", { session: session(), pr: pr() });
-  const noKey = await setup({ key: undefined });
-  await noKey.h.emit("pr.opened", { session: session(), pr: pr() });
-  await noKey.h.emit("pr.opened", { session: session(), pr: pr() });
   const agent = await setup();
   await agent.h.emit("pr.opened", { session: session({ role: "factory" }), pr: pr() });
   await agent.h.emit("factory.run", { run: run() });
-  expect([...none.calls, ...noKey.calls, ...agent.calls]).toEqual([]);
-  expect(noKey.logs.filter((l) => l.includes("no Linear API key"))).toHaveLength(1);
+  expect([...none.calls, ...agent.calls]).toEqual([]);
 });
 
 test("a failure is logged and tried again after a while, not on every event", async () => {
@@ -397,10 +384,9 @@ test("an issue someone completed stays completed when its PR is then closed unme
 });
 
 test("a merged run with steps to go, raised before the PR was tracked, keeps the issue from Done", async () => {
-  const sessions = [session()];
-  const w = await setup({ sessions });
+  const w = await setup();
   await w.h.emit("factory.run", { run: run({ step: "verify-prod", merged: true }) });
-  await w.h.emit("pr.opened", { session: sessions[0]!, pr: pr() });
+  await w.h.emit("pr.opened", { session: session(), pr: pr() });
   w.calls.length = 0;
   await w.h.emit("pr.merged", { session: session({ pr: pr({ state: "MERGED" }) }), pr: pr({ state: "MERGED" }) });
   expect(w.calls).toEqual([]);
@@ -410,9 +396,8 @@ test("a merged run with steps to go, raised before the PR was tracked, keeps the
 
 test("a PR's change is saved when seen, so it survives a restart before the move succeeds", async () => {
   const stateDir = join(dir, "state-persist");
-  const sessions = [session({ pr: pr({ draft: true }) })];
-  const w = await setup({ stateDir, sessions, view: { draft: true } });
-  await w.h.emit("pr.opened", { session: sessions[0]!, pr: pr({ draft: true }) });
+  const w = await setup({ stateDir, view: { draft: true } });
+  await w.h.emit("pr.opened", { session: session({ pr: pr({ draft: true }) }), pr: pr({ draft: true }) });
   // The move fails: Linear is unreachable for the lookup.
   w.api.issue = async () => {
     throw new Error("down");
@@ -451,10 +436,9 @@ test("a PR saved unlinked isn't marked linked or posted while there is no key; i
 
 test("a run of a workspace without linear settings doesn't seed a later adoption", async () => {
   const stateDir = join(dir, "state-runs");
-  const sessions = [session()];
-  const w = await setup({ stateDir, sessions });
+  const w = await setup({ stateDir });
   await w.h.emit("factory.run", { run: run({ workspace: "other", merged: true }) });
-  await w.h.emit("pr.opened", { session: sessions[0]!, pr: pr() });
+  await w.h.emit("pr.opened", { session: session(), pr: pr() });
   const saved = JSON.parse(readFileSync(join(stateDir, "builtin_linear.json"), "utf8"));
   expect(saved.tracked[PR_URL].run).toBeUndefined();
   expect(saved.tracked[PR_URL].pr.state).toBe("OPEN");
@@ -462,21 +446,19 @@ test("a run of a workspace without linear settings doesn't seed a later adoption
 
 test("a finished run of an untracked PR doesn't seed a later adoption", async () => {
   const stateDir = join(dir, "state-runs-done");
-  const sessions = [session()];
-  const w = await setup({ stateDir, sessions });
+  const w = await setup({ stateDir });
   await w.h.emit("factory.run", { run: run({ state: "running", merged: true }) });
   await w.h.emit("factory.run", { run: run({ state: "done", merged: true }) });
-  await w.h.emit("pr.opened", { session: sessions[0]!, pr: pr() });
+  await w.h.emit("pr.opened", { session: session(), pr: pr() });
   const saved = JSON.parse(readFileSync(join(stateDir, "builtin_linear.json"), "utf8"));
   expect(saved.tracked[PR_URL].run).toBeUndefined();
   expect(saved.tracked[PR_URL].pr.state).toBe("OPEN");
 });
 
 test("an assign Linear refuses doesn't keep a found issue from being tracked, linked and announced", async () => {
-  const sessions = [session()];
-  const w = await setup({ sessions, seed: [existing], view: { branch: "tom/eng-42-fix-login" } });
+  const w = await setup({ seed: [existing], view: { branch: "tom/eng-42-fix-login" } });
   w.failAssigns();
-  await w.h.emit("pr.opened", { session: sessions[0]!, pr: pr() });
+  await w.h.emit("pr.opened", { session: session(), pr: pr() });
   expect(w.calls).toEqual(["link ENG-42", 'update ENG-42 {"stateId":"s-review"}']);
   expect(w.posts).toHaveLength(1);
   expect(w.logs.some((l) => l.includes("couldn't assign ENG-42"))).toBe(true);

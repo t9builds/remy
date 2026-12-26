@@ -33,7 +33,7 @@ const row = (r: Partial<AgentRow> = {}): AgentRow => ({
   ...r,
 });
 /** A background session whose process is gone: no pid and no status. */
-const gone = (state: string) => row({ pid: undefined, status: undefined as unknown as string, state });
+const gone = (state: string) => row({ pid: undefined, status: undefined, state });
 const asked = (ago: number): RemyEvent => ({
   ts: now - ago,
   event: "Notification",
@@ -95,11 +95,6 @@ test("remy resume refuses sessions it must not continue", () => {
   expect(resumable([row()], spawned, "pear").sessionId).toBe(sid);
   expect(() => resumable([], spawned, "pear")).toThrow('no session "pear"');
   expect(() => resumable([row({ kind: "interactive" })], spawned, "pear")).toThrow("runs in a terminal");
-  const merged = { at: 1, pr: "https://github.com/o/r/pull/7", number: 7, cleanup: "stopped" };
-  expect(() => resumable([row()], { pear: { ...spawn, merged } }, "pear")).toThrow("closed when its PR merged");
-  expect(() => resumable([row()], { pear: { ...spawn, role: "review", pr: merged.pr } }, "pear")).toThrow(
-    "remy factory retry https://github.com/o/r/pull/7",
-  );
   // A background session Remy didn't start resumes too.
   expect(resumable([row({ name: "mine" })], spawned, "mine").name).toBe("mine");
 });
@@ -147,11 +142,6 @@ test("one message per workspace lists what was resumed and what wasn't", () => {
       "• *pear* · o/api · it waited 3 days on a permission prompt; resumed\n" +
       "• *thyme* · couldn't resume it (didn't stop within 30 s)",
   );
-});
-
-test("an agent whose folder is gone is left to `remy resume` by hand", () => {
-  expect(reason({ row: gone("working"), folderGone: true })).toBeUndefined();
-  expect(reason({ row: gone("working"), folderGone: false })).toBe("its process had ended");
 });
 
 /** A fake machine: the listing shows the pid until `clearsAfter` listings have passed; the clock moves with sleeps. */

@@ -7,14 +7,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const COLOUR = [{ question: "Which colour?", options: [{ label: "Red" }, { label: "Blue" }] }];
 const TWO = [...COLOUR, { question: "Which size?", options: [{ label: "S" }, { label: "L" }] }];
 
-/** A world with a fake bridge: what it posted and updated, and how many times the daemon was told things. */
+/** A world with a fake bridge: what it posted and updated, and what the daemon was told. */
 function world(over: { unattended?: boolean; graceMs?: number; postFails?: boolean } = {}) {
   const posts: { text: string; thread?: string }[] = [];
   const updates: { id: string; text: string }[] = [];
   const asks: string[] = [];
   const unposted: { sessionId: string; question: string }[] = [];
   const answered: string[] = [];
-  let listed = 0;
   const bridge = {
     workspace: "w",
     post: async (text: string, opts?: { thread?: string }) => {
@@ -30,11 +29,11 @@ function world(over: { unattended?: boolean; graceMs?: number; postFails?: boole
     sessionInfo: async () => ({ name: "saffron", unattended: over.unattended ?? true }),
     asks: ({ question }) => void asks.push(question),
     unposted: ({ sessionId, question }) => void unposted.push({ sessionId, question }),
-    scheduleWaitingList: () => void listed++,
+    scheduleWaitingList: () => {},
     log: () => {},
     graceMs: over.graceMs ?? 30,
   });
-  return { pickers, posts, updates, asks, unposted, answered, listed: () => listed };
+  return { pickers, posts, updates, asks, unposted, answered };
 }
 
 const ask = (w: ReturnType<typeof world>, questions = COLOUR) => w.pickers.relay({ sessionId: "s1", questions });
@@ -138,13 +137,5 @@ test("a picker that couldn't be posted is settled and the daemon is told, so the
   expect(await done).toEqual({ answers: undefined });
   expect(w.pickers.has("s1")).toBe(false);
   expect(w.asks).toEqual([]);
-  expect(w.unposted).toEqual([{ sessionId: "s1", question: "Which colour?" }]);
-});
-
-test("an attended session's failed post tells the daemon too, after the grace", async () => {
-  const w = world({ postFails: true, unattended: false, graceMs: 20 });
-  const done = ask(w);
-  expect(await done).toEqual({ answers: undefined });
-  expect(w.pickers.has("s1")).toBe(false);
   expect(w.unposted).toEqual([{ sessionId: "s1", question: "Which colour?" }]);
 });

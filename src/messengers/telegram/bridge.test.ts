@@ -122,7 +122,12 @@ test("permission prompts get buttons; a tap or a typed answer resolves them", as
     description: "run a command",
     input_preview: "rm -rf build",
   });
-  expect(JSON.stringify(tg.sent[0]!.buttons)).toContain("perm:allow:abcde");
+  expect(tg.sent[0]!.buttons).toEqual([
+    [
+      { text: "Allow", callback_data: "perm:allow:abcde" },
+      { text: "Deny", callback_data: "perm:deny:abcde" },
+    ],
+  ]);
 
   tg.queue.push([]);
   tg.queue.push([

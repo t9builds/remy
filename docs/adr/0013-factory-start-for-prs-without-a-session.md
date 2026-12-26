@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> A workspace can also have the factory start your own new PRs without naming them: [ADR-0018](0018-factory-auto-pickup.md).
+
 # `remy factory start` runs a PR no session of yours is on
 
 The factory starts a run only for the PR of a session on this machine ([ADR-0004](0004-factory-as-pipeline-as-code.md)), so two teammates' Remys never act on each other's changes. A PR pushed from somewhere else never got a run: one opened from the main checkout, pushed by hand, or whose session ended. On 2026-11-04, Remy's PRs #39 and #40 sat ready with no run because the session that opened them was on `main`.

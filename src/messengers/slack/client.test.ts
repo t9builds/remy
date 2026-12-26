@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { fromUser, isTransient, SlackError, type SlackMessage, socketMode } from "./client";
+import { formBody, fromUser, isTransient, Slack, SlackError, type SlackMessage, socketMode } from "./client";
 
 const acks: string[] = [];
 const server = Bun.serve({
@@ -51,7 +51,6 @@ test("socket mode acks every envelope and delivers only DMs", async () => {
 });
 
 test("Web API calls go as a form, which every method accepts", async () => {
-  const { Slack, formBody } = await import("./client");
   expect(
     formBody({ channel: "C1", ts: "1.2", oldest: undefined, inclusive: false, limit: 50, meta: { a: 1 } }).toString(),
   ).toBe("channel=C1&ts=1.2&inclusive=false&limit=50&meta=%7B%22a%22%3A1%7D");
@@ -86,7 +85,6 @@ test("a message is the user's when they post it, or an app they trust posts it a
 });
 
 test("Markdown goes in a markdown block, with the text as the fallback; too long for one goes as plain text", async () => {
-  const { Slack } = await import("./client");
   const sent: URLSearchParams[] = [];
   const prev = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {

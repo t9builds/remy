@@ -5,13 +5,10 @@
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",
-    "jsx": "react-jsx",
-    "allowJs": true,
     "types": ["bun"],
 
     // Bundler mode
     "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
 
@@ -25,8 +22,7 @@
     // Stricter flags
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noImplicitReturns": true,
-    "noPropertyAccessFromIndexSignature": false
+    "noImplicitReturns": true
   },
   "include": ["src", "scripts", ".claude/skills/verify-remy"]
 }

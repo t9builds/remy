@@ -86,8 +86,6 @@ function daemonDown() {
   );
 }
 
-// ---------- Tools ----------
-
 // Claude asks for tools right after connecting, which can be before the link is up.
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: (await link.connectedWithin(3_000))
@@ -117,8 +115,6 @@ const PermissionRequestNotification = z.object({
 mcp.setNotificationHandler(PermissionRequestNotification, async ({ params }) => {
   if (!link.permissionRequest(params)) log("permission request with no daemon", params.request_id);
 });
-
-// ---------- Start ----------
 
 // Notifications sent before the client finishes initializing are dropped, so connect to the daemon after it.
 const initialized = new Promise<void>((r) => (mcp.oninitialized = () => r()));

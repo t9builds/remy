@@ -2,9 +2,10 @@
  * What a session did, read from Claude Code's own transcript (`~/.claude/projects/<folder>/<session-id>.jsonl`, with
  * its subagents in `<session-id>/subagents/`): its tool calls, skills, subagents, tokens and cost, for `remy trace`.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readJson, readJsonl } from "../shared/json-file";
 
 /** One tool call, in order; `agent` names the subagent that made it. */
 type ToolCall = { at?: string; tool: string; input: string; error?: boolean; agent?: string };
@@ -42,10 +43,10 @@ export const projectDirOf = (cwd: string, claudeDir = claudeHome()) =>
 const claudeHome = () => process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
 
 /**
- * The transcript of the session whose id is or starts with `id`: in the folder for `cwd` when given, else in any
+ * The transcript of the session whose id is or starts with `id`: in the folder for `cwd`, else in any
  * project folder (a worktree's folder is named after it, and the worktree may be gone).
  */
-export function findTranscript(id: string, cwd?: string, claudeDir = claudeHome()): string | undefined {
+export function findTranscript(id: string, cwd: string, claudeDir = claudeHome()): string | undefined {
   const inDir = (dir: string) => {
     try {
       const f = readdirSync(dir).find((n) => n.startsWith(id) && n.endsWith(".jsonl"));
@@ -54,10 +55,8 @@ export function findTranscript(id: string, cwd?: string, claudeDir = claudeHome(
       return undefined;
     }
   };
-  if (cwd) {
-    const hit = inDir(projectDirOf(cwd, claudeDir));
-    if (hit) return hit;
-  }
+  const hit = inDir(projectDirOf(cwd, claudeDir));
+  if (hit) return hit;
   const projects = join(claudeDir, "projects");
   try {
     for (const d of readdirSync(projects)) {
@@ -66,23 +65,6 @@ export function findTranscript(id: string, cwd?: string, claudeDir = claudeHome(
     }
   } catch {}
   return undefined;
-}
-
-function readLines(path: string): Entry[] {
-  try {
-    return readFileSync(path, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .flatMap((l) => {
-        try {
-          return [JSON.parse(l)];
-        } catch {
-          return [];
-        }
-      });
-  } catch {
-    return [];
-  }
 }
 
 /** A transcript and its subagents' transcripts, summarized; undefined when the file is gone. */
@@ -94,19 +76,11 @@ export function readTranscript(path: string): TranscriptSummary | undefined {
     subagents = readdirSync(dir)
       .filter((f) => f.endsWith(".jsonl"))
       .map((f) => {
-        const meta = readJsonOr(join(dir, f.replace(/\.jsonl$/, ".meta.json")));
-        return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readLines(join(dir, f)) };
+        const meta = readJson<Entry | undefined>(join(dir, f.replace(/\.jsonl$/, ".meta.json")), undefined);
+        return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readJsonl<Entry>(join(dir, f)) };
       });
   } catch {}
-  return summarize(readLines(path), subagents);
-}
-
-function readJsonOr(path: string): Entry | undefined {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return undefined;
-  }
+  return summarize(readJsonl<Entry>(path), subagents);
 }
 
 /** A tool call's input in one short line: the command, path, URL or skill it was for. */

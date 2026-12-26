@@ -1,5 +1,5 @@
 /** `remy resume`: an agent's own session carries on, for the coordinator or by hand; `remy start` resumes unfinished ones. */
-import { loadConfig, workspaceFor } from "../../config/config";
+import { workspaceFor } from "../../config/config";
 import { askDaemon } from "../../link/client";
 import type { Config } from "../../sdk/config";
 import { githubRepoOf } from "../../sessions/git";
@@ -18,7 +18,7 @@ export async function resume(args: string[]) {
  * At `remy start`: resume the spawned agents that stopped before finishing (`toResume`), and tell each workspace in one
  * message which of its agents were resumed. Never stops the start.
  */
-export async function resumeUnfinished(c: Config = loadConfig()) {
+export async function resumeUnfinished(c: Config) {
   let todo: ToResume[];
   try {
     todo = await toResume();

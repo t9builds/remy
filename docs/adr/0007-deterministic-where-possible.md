@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> Since then the daemon posts these notices itself; they no longer go through the coordinator.
+
 # What can be deterministic is code; agents only for judgment
 
 Whenever a behavior can be written as code, Remy writes it as code and doesn't ask an LLM. Agents are for work that needs judgment:

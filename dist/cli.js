@@ -389,11 +389,25 @@ function readJson(path, fallback) {
     return fallback;
   }
 }
-function writeJson(path, value, mode = 384) {
+function readJsonl(path) {
+  try {
+    return readFileSync(path, "utf8").split(`
+`).filter(Boolean).flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+function writeJson(path, value) {
   ensureDir();
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}
-`, { mode });
+`, { mode: 384 });
   renameSync(tmp, path);
 }
 
@@ -537,11 +551,11 @@ function storeToken(workspace, kind, token) {
 }
 
 // src/extension-host/host.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync, statSync as statSync3 } from "fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync, statSync as statSync2 } from "fs";
 import { join as join4 } from "path";
 
 // src/config/repos.ts
-import { existsSync as existsSync3, statSync as statSync2 } from "fs";
+import { existsSync as existsSync3 } from "fs";
 import { basename, join as join3, resolve as resolve3 } from "path";
 function resolveRepo(repo, roots) {
   const direct = resolve3(repo.replace(/^~(?=\/)/, process.env.HOME ?? "~"));
@@ -549,7 +563,7 @@ function resolveRepo(repo, roots) {
     return direct;
   for (const root of roots) {
     const p = join3(root, repo);
-    if (existsSync3(p) && statSync2(p).isDirectory() && existsSync3(join3(p, ".git")))
+    if (existsSync3(join3(p, ".git")))
       return p;
   }
   throw new Error(`No git repo "${repo}" (checked it as a path and under ${roots.join(", ")})`);
@@ -751,7 +765,7 @@ function discover(dir) {
     if (entry.startsWith(".") || entry.endsWith(".d.ts") || /\.test\.[jt]s$/.test(entry))
       continue;
     const path = join4(dir, entry);
-    if (statSync3(path).isDirectory()) {
+    if (statSync2(path).isDirectory()) {
       const index = ["index.ts", "index.js"].map((f) => join4(path, f)).find(existsSync4);
       if (index)
         out.push({ name: entry, path: index });
@@ -761,8 +775,7 @@ function discover(dir) {
   return out;
 }
 async function importExtension(path) {
-  const mod = await import(path);
-  const ext = mod.default ?? mod;
+  const { default: ext } = await import(path);
   if (typeof ext !== "function")
     throw new Error("it must export default (remy) => { \u2026 }");
   return ext;
@@ -860,7 +873,7 @@ ${pr.url}`, {
 }
 
 // src/extensions/factory/factory.ts
-import { existsSync as existsSync7, statSync as statSync5 } from "fs";
+import { existsSync as existsSync7, statSync as statSync4 } from "fs";
 import { join as join6 } from "path";
 
 // src/extensions/factory/auto-pickup.ts
@@ -888,8 +901,7 @@ function autoPickup(remy, world, factory) {
   const settings = new Map(workspaces.map((w) => [w.name, settingsOf(w.autoPickup)]));
   const longest = Math.max(...[...settings.values()].map((s) => s.maxAgeHours)) * HOUR;
   const picked = remy.state.get("pickedUp", null) ?? fromWatcher();
-  const status = remy.state.get("autoPickup", { started: [] });
-  status.polled ??= {};
+  const status = remy.state.get("autoPickup", { started: [], polled: {} });
   const said = new Set;
   const once = (key, text) => {
     if (said.has(key))
@@ -1922,7 +1934,7 @@ var livePickup = {
 };
 
 // src/extensions/factory/load.ts
-import { existsSync as existsSync6, statSync as statSync4 } from "fs";
+import { existsSync as existsSync6, statSync as statSync3 } from "fs";
 import { join as join5 } from "path";
 var registered = false;
 function registerModule() {
@@ -1938,7 +1950,7 @@ async function loadFactory(root) {
   const path = join5(root, ".remy", "factory.ts");
   if (!existsSync6(path))
     return { mtime: 0 };
-  const mtime = statSync4(path).mtimeMs;
+  const mtime = statSync3(path).mtimeMs;
   registerModule();
   try {
     const f = (await import(`${path}?v=${mtime}`)).default;
@@ -1981,7 +1993,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
     if (!trusted.has(root))
       return;
     const path = join6(root, ".remy", "factory.ts");
-    const mtime = existsSync7(path) ? statSync5(path).mtimeMs : 0;
+    const mtime = existsSync7(path) ? statSync4(path).mtimeMs : 0;
     let l = loaded.get(root);
     if (!l || l.mtime !== mtime) {
       l = mtime ? await loadFactory(root) : { mtime: 0 };
@@ -2530,7 +2542,6 @@ var createLinear = (world = {}) => (remy) => {
     const t = tracked[run.pr];
     if (!t)
       return remember(run);
-    runs.set(run.pr, run);
     t.run = { state: run.state, merged: run.merged };
     if (run.merged)
       t.pr = { ...t.pr, state: "MERGED" };
@@ -2596,15 +2607,13 @@ var BUILTINS = {
 
 // src/extension-host/load.ts
 var USER_EXTENSIONS = join7(REMY_DIR, "extensions");
-var repoExtensionDirs = (config) => trustedRepos(config).map((r) => ({ ...r, dir: r.root && join7(r.root, ".remy", "extensions") }));
 async function loadExtensions(host, config, { builtins = BUILTINS, userDir = USER_EXTENSIONS } = {}) {
   const disabled = new Set(config.extensions?.disabled ?? []);
-  const skip = (name) => disabled.has(name);
   for (const [name, ext] of Object.entries(builtins))
-    if (!skip(name))
+    if (!disabled.has(name))
       await host.load(`builtin:${name}`, "built in", ext);
   const fromFile = async (name, path) => {
-    if (skip(name))
+    if (disabled.has(name))
       return;
     let ext;
     try {
@@ -2617,12 +2626,13 @@ async function loadExtensions(host, config, { builtins = BUILTINS, userDir = USE
   };
   for (const { name, path } of discover(userDir))
     await fromFile(name, path);
-  for (const r of repoExtensionDirs(config)) {
-    if (r.error)
+  for (const r of trustedRepos(config)) {
+    if (r.root === undefined) {
       host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
-    else
-      for (const { name, path } of discover(r.dir))
-        await fromFile(`${r.repo}/${name}`, path);
+      continue;
+    }
+    for (const { name, path } of discover(join7(r.root, ".remy", "extensions")))
+      await fromFile(`${r.repo}/${name}`, path);
   }
   for (const pkg of config.extensions?.packages ?? []) {
     let path;
@@ -3030,7 +3040,7 @@ class Slack {
     const r = await this.call("conversations.replies", { channel, ts, oldest, inclusive: false, limit: 50 });
     return r.messages.filter((m) => m.ts !== ts);
   }
-  async recent(channel, limit = 100) {
+  async recent(channel, limit) {
     const r = await this.call("conversations.history", { channel, limit });
     return r.messages.reverse();
   }
@@ -3053,7 +3063,7 @@ class Slack {
     } while (cursor);
     return out;
   }
-  async reactedBy(user, limit = 20) {
+  async reactedBy(user, limit) {
     const r = await this.call("reactions.list", { user, limit, full: true });
     return r.items.filter((i) => i.type === "message" && i.message).map((i) => ({ channel: i.channel, message: i.message }));
   }
@@ -3853,7 +3863,7 @@ class Telegram {
         chat_id: chatId,
         link_preview_options: { is_disabled: true },
         reply_parameters: i === 0 && opts.replyTo ? { message_id: opts.replyTo, allow_sending_without_reply: true } : undefined,
-        reply_markup: i === parts.length - 1 && opts.buttons ? keyboard(opts.buttons) : undefined
+        reply_markup: i === parts.length - 1 && opts.buttons ? { inline_keyboard: opts.buttons } : undefined
       };
       ids.push((await this.withHtml("sendMessage", params, part)).message_id);
     }
@@ -3881,9 +3891,6 @@ class Telegram {
     }
   }
 }
-var keyboard = (rows) => ({
-  inline_keyboard: rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })))
-});
 
 class TelegramError extends Error {
   method;
@@ -3969,8 +3976,8 @@ class TelegramBridge {
 Or reply \`yes ${p.request_id}\` / \`no ${p.request_id}\`.`, {
       buttons: [
         [
-          { text: "Allow", data: `perm:allow:${p.request_id}` },
-          { text: "Deny", data: `perm:deny:${p.request_id}` }
+          { text: "Allow", callback_data: `perm:allow:${p.request_id}` },
+          { text: "Deny", callback_data: `perm:deny:${p.request_id}` }
         ]
       ]
     });
@@ -4449,7 +4456,7 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 }
 
 // src/sessions/events.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync5, writeFileSync as writeFileSync3 } from "fs";
 var MAX_BYTES = 10 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
@@ -4460,7 +4467,7 @@ function appendEvent(ev) {
 }
 function rotate() {
   try {
-    if (statSync6(PATHS.events).size < MAX_BYTES)
+    if (statSync5(PATHS.events).size < MAX_BYTES)
       return;
     const lines = readFileSync4(PATHS.events, "utf8").trimEnd().split(`
 `);
@@ -4471,20 +4478,7 @@ function rotate() {
     renameSync2(tmp, PATHS.events);
   } catch {}
 }
-function readEvents() {
-  try {
-    return readFileSync4(PATHS.events, "utf8").split(`
-`).filter(Boolean).flatMap((l) => {
-      try {
-        return [JSON.parse(l)];
-      } catch {
-        return [];
-      }
-    });
-  } catch {
-    return [];
-  }
-}
+var readEvents = () => readJsonl(PATHS.events);
 
 // src/sessions/git.ts
 var GITHUB_REMOTE = /github\.com[:/](.+?)(\.git)?$/;
@@ -4538,7 +4532,7 @@ async function prInfo(cwd, branch) {
 }
 
 // src/sessions/gitbutler.ts
-import { closeSync, openSync, readSync, statSync as statSync7 } from "fs";
+import { closeSync, openSync, readSync, statSync as statSync6 } from "fs";
 var GITBUTLER_WORKSPACE = "gitbutler/workspace";
 async function resolveBranch(gitBranch, cwd, transcriptPath) {
   if (gitBranch !== GITBUTLER_WORKSPACE)
@@ -4563,7 +4557,7 @@ function transcriptBranches(path) {
   let scan = scans.get(path) ?? { offset: 0, branches: [] };
   let fd;
   try {
-    const size = statSync7(path).size;
+    const size = statSync6(path).size;
     if (size < scan.offset)
       scan = { offset: 0, branches: [] };
     if (size === scan.offset)
@@ -5376,7 +5370,7 @@ var originThread = (bridge, origin) => origin && bridge.workspace === origin.wor
 var agentUpdatesPostsIt = (e, s, agentUpdatesOn) => e.event === "Stop" && !!s.spawned && !s.role && agentUpdatesOn;
 
 // src/daemon/tail.ts
-import { readFileSync as readFileSync5, statSync as statSync8 } from "fs";
+import { readFileSync as readFileSync5, statSync as statSync7 } from "fs";
 function tailLines(path, onLine, everyMs = 2000) {
   let seenSize = 0;
   let offset = 0;
@@ -5384,7 +5378,7 @@ function tailLines(path, onLine, everyMs = 2000) {
   const fresh = () => {
     let data;
     try {
-      const { size } = statSync8(path);
+      const { size } = statSync7(path);
       if (size === seenSize)
         return [];
       data = readFileSync5(path);
@@ -5971,13 +5965,9 @@ class LinkClient {
 function askDaemon(path, request, args, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const s = createConnection2(path);
-    let settled = false;
     const done = (fn) => {
-      if (settled)
-        return;
-      settled = true;
-      s.destroy();
       fn();
+      s.destroy();
     };
     s.setTimeout(timeoutMs, () => done(() => resolve(undefined)));
     s.on("error", () => done(() => resolve(undefined)));
@@ -6293,7 +6283,7 @@ async function resume2(args) {
     throw new Error(`usage: ${import_picocolors.default.cyan("remy resume <name>")}`);
   console.log(JSON.stringify(await resumeSession(name), null, 2));
 }
-async function resumeUnfinished(c = loadConfig()) {
+async function resumeUnfinished(c) {
   let todo;
   try {
     todo = await toResume();
@@ -6567,7 +6557,7 @@ import { existsSync as existsSync13 } from "fs";
 import { join as join14 } from "path";
 
 // src/sessions/transcript.ts
-import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync2 } from "fs";
 import { homedir as homedir5 } from "os";
 import { join as join13 } from "path";
 var projectDirOf = (cwd, claudeDir = claudeHome()) => join13(claudeDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
@@ -6581,11 +6571,9 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
       return;
     }
   };
-  if (cwd) {
-    const hit = inDir(projectDirOf(cwd, claudeDir));
-    if (hit)
-      return hit;
-  }
+  const hit = inDir(projectDirOf(cwd, claudeDir));
+  if (hit)
+    return hit;
   const projects = join13(claudeDir, "projects");
   try {
     for (const d of readdirSync2(projects)) {
@@ -6596,20 +6584,6 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
   } catch {}
   return;
 }
-function readLines2(path) {
-  try {
-    return readFileSync6(path, "utf8").split(`
-`).filter(Boolean).flatMap((l) => {
-      try {
-        return [JSON.parse(l)];
-      } catch {
-        return [];
-      }
-    });
-  } catch {
-    return [];
-  }
-}
 function readTranscript(path) {
   if (!existsSync12(path))
     return;
@@ -6617,18 +6591,11 @@ function readTranscript(path) {
   let subagents = [];
   try {
     subagents = readdirSync2(dir).filter((f) => f.endsWith(".jsonl")).map((f) => {
-      const meta = readJsonOr(join13(dir, f.replace(/\.jsonl$/, ".meta.json")));
-      return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readLines2(join13(dir, f)) };
+      const meta = readJson(join13(dir, f.replace(/\.jsonl$/, ".meta.json")), undefined);
+      return { name: meta?.description || f.replace(/\.jsonl$/, ""), entries: readJsonl(join13(dir, f)) };
     });
   } catch {}
-  return summarize(readLines2(path), subagents);
-}
-function readJsonOr(path) {
-  try {
-    return JSON.parse(readFileSync6(path, "utf8"));
-  } catch {
-    return;
-  }
+  return summarize(readJsonl(path), subagents);
 }
 function inputOf(name, input = {}) {
   const v = input.command ?? input.skill ?? input.url ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.description ?? input.prompt;
@@ -6745,8 +6712,6 @@ function resolvePr(want, w) {
   if (!/^#?\d+$/.test(want))
     return;
   const n = Number(want.replace(/^#/, ""));
-  if (n <= 0)
-    return;
   const hits = [...urls].filter((u) => prNumber(u) === n);
   if (hits.length > 1)
     throw new Error(`#${n} is more than one PR; give its URL:

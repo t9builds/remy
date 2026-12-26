@@ -29,7 +29,6 @@ function answers(path: string, timeoutMs = 1_000) {
   });
 }
 
-/** The daemon's end. */
 export class LinkServer {
   private server?: Server;
   private coordinator?: Socket;

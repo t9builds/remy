@@ -47,7 +47,7 @@ export type FactoryView = {
 /** What `remy factory` shows about auto-pickup, kept in the factory's state. `polled`: each workspace's last poll. */
 export type PickupStatus = {
   polledAt?: number;
-  polled?: Record<string, number>;
+  polled: Record<string, number>;
   error?: string;
   started: { pr: string; at: number }[];
 };
@@ -85,8 +85,7 @@ export function autoPickup(remy: Remy, world: PickupWorld, factory: FactoryView)
   const settings = new Map(workspaces.map((w) => [w.name, settingsOf(w.autoPickup!)] as const));
   const longest = Math.max(...[...settings.values()].map((s) => s.maxAgeHours)) * HOUR;
   const picked = remy.state.get<Record<string, number> | null>("pickedUp", null) ?? fromWatcher();
-  const status = remy.state.get<PickupStatus>("autoPickup", { started: [] });
-  status.polled ??= {};
+  const status = remy.state.get<PickupStatus>("autoPickup", { started: [], polled: {} });
   // What was logged once in this daemon run: a skip that holds every poll is said once, not every five minutes.
   const said = new Set<string>();
   const once = (key: string, text: string) => {
@@ -188,14 +187,14 @@ export function autoPickup(remy: Remy, world: PickupWorld, factory: FactoryView)
 
   /** The workspaces whose own `pollIntervalMinutes` has passed since their last poll. */
   const due = (now: number) =>
-    [...settings].filter(([w, s]) => now - (status.polled![w] ?? 0) >= s.pollIntervalMinutes * 60_000);
+    [...settings].filter(([w, s]) => now - (status.polled[w] ?? 0) >= s.pollIntervalMinutes * 60_000);
 
   async function poll(now: number) {
     status.polledAt = now;
     status.error = undefined;
     for (const [workspace, s] of due(now)) {
       // Set before looking, so a failed poll also waits a whole interval: no tight retries.
-      status.polled![workspace] = now;
+      status.polled[workspace] = now;
       try {
         await pollWorkspace(workspace, s, now);
       } catch (e: any) {

@@ -60,7 +60,6 @@ function resolvePr(want: string, w: TraceWorld): string | undefined {
   if (urls.has(want)) return want;
   if (!/^#?\d+$/.test(want)) return undefined;
   const n = Number(want.replace(/^#/, ""));
-  if (n <= 0) return undefined;
   const hits = [...urls].filter((u) => prNumber(u) === n);
   if (hits.length > 1) throw new Error(`#${n} is more than one PR; give its URL:\n${hits.join("\n")}`);
   return hits[0];
@@ -148,8 +147,6 @@ function reporterOf(r: Report, agents: TraceAgent[]) {
   return agents.findLast((a) => a.startedAt <= r.at && a.task.startsWith(`${r.step} for `));
 }
 
-// ---------- Format ----------
-
 const n = (x: number) =>
   x >= 1_000_000 ? `${(x / 1_000_000).toFixed(1)}M` : x >= 1000 ? `${(x / 1000).toFixed(1)}k` : String(x);
 
@@ -236,8 +233,6 @@ export function formatTrace(t: Trace, opts: { calls?: boolean } = {}) {
     out.push(r.kind === "retry" ? pc.dim(`${time(r.at)} retry asked`) : `${time(r.at)} ${verdictLine(r)}`);
   return out.join("\n").trimEnd();
 }
-
-// ---------- Command ----------
 
 export async function trace(args: string[]) {
   const { values, positionals } = parse(args, { json: { type: "boolean" }, calls: { type: "boolean" } });

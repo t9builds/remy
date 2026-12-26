@@ -10,7 +10,7 @@ export const defang = (text: string) => text.replace(/<(?=[!@])/g, "<\u200b");
 export type Change = { session: string; repo?: string; what: string; detail: string; pr?: string };
 
 /** Changes a notice reports: merges and ended sessions. The pinned list shows the rest. */
-export const noticeWorthy = (c: Change) =>
+const noticeWorthy = (c: Change) =>
   c.what === "merged" || c.what === "ended" || (c.what === "pr_state" && /→ #\d+ merged/.test(c.detail));
 
 const repoName = (repo?: string) => repo?.split("/").pop();

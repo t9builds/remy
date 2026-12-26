@@ -101,8 +101,8 @@ export class TelegramBridge implements Messenger {
       {
         buttons: [
           [
-            { text: "Allow", data: `perm:allow:${p.request_id}` },
-            { text: "Deny", data: `perm:deny:${p.request_id}` },
+            { text: "Allow", callback_data: `perm:allow:${p.request_id}` },
+            { text: "Deny", callback_data: `perm:deny:${p.request_id}` },
           ],
         ],
       },

@@ -54,7 +54,7 @@ On Team and Enterprise plans an admin must turn on Channels: claude.ai → Organ
 remy setup
 ```
 
-If `remy` isn't found yet, give the user the full path: `${CLAUDE_PLUGIN_ROOT}/bin/remy setup`. Setup asks for repo folders, the spawn prompt template and the digest interval, then per workspace: Slack or Telegram, repos/folders, and either Slack member ID, transport and tokens, or the Telegram bot token and pairing. Tokens go to the macOS keychain, or `~/.remy/*-token.<workspace>` on Linux. `remy setup <workspace>` edits one workspace. It installs `~/.local/bin/remy` and sends a test message to each workspace.
+If `remy` isn't found yet, give the user the full path: `${CLAUDE_PLUGIN_ROOT}/bin/remy setup`. Setup asks for repo folders, the spawn prompt template and the digest interval, then per workspace: Slack, Telegram or both (with both: mirror, main app + pings, or follow me, and the main app for the last two), repos/folders, for Slack the member ID, transport, an optional default repo per channel and tokens, for Telegram the bot token and pairing, and optionally Linear tracking (team key and API key). Tokens go to the macOS keychain, or `~/.remy/*-token.<workspace>` on Linux. `remy setup <workspace>` edits one workspace. It installs `~/.local/bin/remy` and sends a test message to each workspace.
 
 ## 4. Start
 

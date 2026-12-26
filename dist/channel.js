@@ -15463,13 +15463,9 @@ class LinkClient {
 function askDaemon(path, request, args, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const s = createConnection(path);
-    let settled = false;
     const done = (fn) => {
-      if (settled)
-        return;
-      settled = true;
-      s.destroy();
       fn();
+      s.destroy();
     };
     s.setTimeout(timeoutMs, () => done(() => resolve(undefined)));
     s.on("error", () => done(() => resolve(undefined)));

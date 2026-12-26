@@ -67,5 +67,3 @@ As the very last step, exactly one verdict:
 - `fail`: something is in **person**, or a check fails that the fixer couldn't fix. The summary names the critical problem in one line, so a person can decide quickly.
 
 Don't merge, approve or close the PR, and don't post to Slack or Telegram. Remy reads only your `remy report`, never your messages.
-
-The reviewers, the lenses and the judgment are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack)'s `interrogate` and `blast-radius` skills by Lauren Tan (MIT).
