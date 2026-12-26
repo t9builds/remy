@@ -8224,6 +8224,9 @@ async function workspaces(c) {
     await setupWorkspace(c, name);
   }
 }
+function editedWorkspace(_existing, answers) {
+  return answers;
+}
 async function setupWorkspace(c, name) {
   const existing = c.workspaces.find((w) => w.name === name);
   log2.step(import_picocolors.default.bold(`Workspace "${name}"`));
@@ -8238,12 +8241,13 @@ async function setupWorkspace(c, name) {
   }));
   const together = kinds.length > 1 ? await askBoth(existing) : {};
   const routing = await askRouting(c, name, existing);
-  const ws = { ...routing, ...together };
+  const answers = { ...routing, ...together };
   if (kinds.includes("slack"))
-    ws.slack = await setupSlack(name, existing?.slack);
+    answers.slack = await setupSlack(name, existing?.slack);
   if (kinds.includes("telegram"))
-    ws.telegram = await setupTelegram(name, existing?.telegram);
-  ws.linear = await setupLinear(name, existing?.linear);
+    answers.telegram = await setupTelegram(name, existing?.telegram);
+  answers.linear = await setupLinear(name, existing?.linear);
+  const ws = editedWorkspace(existing, answers);
   c.workspaces = existing ? c.workspaces.map((w) => w === existing ? ws : w) : [...c.workspaces, ws];
   saveConfig(c);
   const s = spinner();

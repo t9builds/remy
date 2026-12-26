@@ -174,6 +174,10 @@ async function workspaces(c: Config) {
   }
 }
 
+export function editedWorkspace(_existing: Workspace | undefined, answers: Workspace): Workspace {
+  return answers;
+}
+
 async function setupWorkspace(c: Config, name: string) {
   const existing = c.workspaces.find((w) => w.name === name);
   p.log.step(pc.bold(`Workspace "${name}"`));
@@ -190,10 +194,11 @@ async function setupWorkspace(c: Config, name: string) {
   );
   const together = kinds.length > 1 ? await askBoth(existing) : {};
   const routing = await askRouting(c, name, existing);
-  const ws: Workspace = { ...routing, ...together };
-  if (kinds.includes("slack")) ws.slack = await setupSlack(name, existing?.slack);
-  if (kinds.includes("telegram")) ws.telegram = await setupTelegram(name, existing?.telegram);
-  ws.linear = await setupLinear(name, existing?.linear);
+  const answers: Workspace = { ...routing, ...together };
+  if (kinds.includes("slack")) answers.slack = await setupSlack(name, existing?.slack);
+  if (kinds.includes("telegram")) answers.telegram = await setupTelegram(name, existing?.telegram);
+  answers.linear = await setupLinear(name, existing?.linear);
+  const ws = editedWorkspace(existing, answers);
   c.workspaces = existing ? c.workspaces.map((w) => (w === existing ? ws : w)) : [...c.workspaces, ws];
   saveConfig(c);
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { dmThreadsToRead, SlackBridge, type ThreadInfo } from "./bridge";
 import { SlackError } from "./client";
 
@@ -117,4 +117,36 @@ test("a channel thread Remy starts posting in is read from where the watcher lef
   expect(bridge.state.threads["100.0"].lastSeen).toBe("110.0");
   await bridge.pollChannelThreads(true);
   expect(pushes.map(([kind, , m]) => [kind, m.thread])).toEqual([["user_message", "C1/100.0"]]);
+});
+
+/** Start the channel watcher on a Slack whose auth.test fails with `error` once, then works. */
+async function watchAfter(error: Error) {
+  const { bridge } = fakeBridge();
+  let asked = 0;
+  bridge.slack.whoami = async () => {
+    if (asked++ === 0) throw error;
+    return { userId: "UBOT", scopes: ["channels:read", "groups:read", "channels:history", "groups:history"] };
+  };
+  bridge.slack.memberChannels = async () => [];
+  bridge.slack.reactedBy = async () => [];
+  // The wait before a retry passes at once; the watch loop's own wait, once it watches, never ends.
+  const sleep = spyOn(Bun, "sleep").mockImplementation(() =>
+    bridge.watcher ? new Promise(() => {}) : Promise.resolve(),
+  );
+  void bridge.startWatching();
+  await new Promise((r) => setTimeout(r, 20));
+  sleep.mockRestore();
+  return { bridge, asked };
+}
+
+test("channels are watched once Slack can be reached, when it couldn't at the start", async () => {
+  const { bridge } = await watchAfter(new TypeError("Unable to connect"));
+  expect(bridge.botUserId).toBe("UBOT");
+  expect(bridge.watcher).toBeDefined();
+});
+
+test("a token Slack refuses isn't tried again", async () => {
+  const { bridge, asked } = await watchAfter(new SlackError("auth.test", "invalid_auth"));
+  expect(asked).toBe(1);
+  expect(bridge.watcher).toBeUndefined();
 });
