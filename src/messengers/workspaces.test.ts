@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import type { Workspace } from "../sdk/config";
-import { openWorkspaces, quietSink } from "./workspaces";
+import { blocking } from "./messenger";
+import { checkWorkspace, openWorkspaces, quietSink } from "./workspaces";
 
 const realFetch = globalThis.fetch;
 afterAll(() => {
@@ -54,4 +55,15 @@ test("a workspace whose settings are wrong is off, also when Slack can't be reac
   const { bridges, off } = await openWorkspaces([work], quietSink, { triggerEmoji: "mouse" });
   expect(bridges.size).toBe(0);
   expect(off.length).toBe(1);
+});
+
+test("an unreachable Slack only warns, so `remy start` counts it as working; a refused token fails", async () => {
+  process.env.REMY_SLACK_BOT_TOKEN_WORK = "xoxb-test";
+  const work: Workspace = { name: "work", slack: { userId: "U1", transport: "poll" } };
+  globalThis.fetch = (() => Promise.reject(new TypeError("Unable to connect"))) as any;
+  const unreachable = await checkWorkspace(work);
+  expect(unreachable.filter((c) => !c.ok).map((c) => c.hint)).toEqual(["Unable to connect"]);
+  expect(blocking(unreachable)).toEqual([]);
+  globalThis.fetch = (async () => Response.json({ ok: false, error: "invalid_auth" })) as any;
+  expect(blocking(await checkWorkspace(work)).map((c) => c.label)).toEqual(["Slack bot token works"]);
 });

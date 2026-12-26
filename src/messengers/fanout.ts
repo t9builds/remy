@@ -100,25 +100,49 @@ export class Fanout implements Messenger {
     return live.filter((k) => k === this.main || opts.expect_reply || parts[k]);
   }
 
+  /** `send` to each app in `to`, and to the remaining ones when none of those took it. Throws when no app did. */
+  private async deliver(what: string, to: MessengerKind[], send: (k: MessengerKind, m: Messenger) => Promise<void>) {
+    let error: unknown;
+    for (const group of [to, this.kinds.filter((k) => !to.includes(k))]) {
+      let taken = false;
+      for (const k of group) {
+        try {
+          await send(k, this.members.get(k)!);
+          taken = true;
+        } catch (e) {
+          error ??= e;
+          this.log(`${what} failed`, k, (e as any)?.message ?? e);
+        }
+      }
+      if (taken) return;
+    }
+    throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+  }
+
   async post(text: string, opts: PostOptions = {}) {
     const parts = opts.thread ? decodeId(opts.thread) : {};
     const out: Parts = {};
-    let error: unknown;
-    for (const k of this.targets(opts, parts)) {
-      try {
-        out[k] = await this.members.get(k)!.post(text, { ...opts, thread: parts[k] });
-      } catch (e) {
-        error ??= e;
-        this.log("post failed", k, (e as any)?.message ?? e);
-      }
-    }
-    if (!Object.keys(out).length) throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+    await this.deliver("post", this.targets(opts, parts), async (k, m) => {
+      out[k] = await m.post(text, { ...opts, thread: parts[k] });
+    });
     return encodeId(out);
   }
 
+  /** Edits the message in every app, then throws an AggregateError with each app's error if any failed. */
   async update(id: string, text: string) {
-    for (const [k, part] of Object.entries(decodeId(id)) as [MessengerKind, string][])
-      await this.members.get(k)?.update(part, text);
+    const errors: unknown[] = [];
+    const failed: string[] = [];
+    for (const [k, part] of Object.entries(decodeId(id)) as [MessengerKind, string][]) {
+      try {
+        await this.members.get(k)?.update(part, text);
+      } catch (e) {
+        const why = (e as any)?.message ?? e;
+        this.log("update failed", k, why);
+        errors.push(e);
+        failed.push(`not edited in ${messengerLabel(k)} (${why})`);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, failed.join("; "));
   }
 
   async pin(id: string) {
@@ -128,7 +152,7 @@ export class Fanout implements Messenger {
 
   async askPermission(p: PermissionRequest) {
     const to = this.mode === "follow" ? this.targets({}, {}) : this.kinds;
-    for (const k of to) await this.members.get(k)!.askPermission(p);
+    await this.deliver("permission prompt", to, (_, m) => m.askPermission(p));
   }
 
   answered(session: string) {

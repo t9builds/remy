@@ -254,14 +254,20 @@ export class SlackBridge implements Messenger {
   private botUserId = "";
   private watcher?: ChannelWatcher;
 
-  /** The bot's user and scopes, asked for until Slack answers; undefined when it refuses the token. */
+  /** The bot's user and scopes, asked for until Slack answers; undefined, and the coordinator told, when it refuses the token. */
   private async whoami() {
     for (;;) {
       try {
         return await this.slack.whoami();
       } catch (e: any) {
         this.log("auth.test failed", e?.message ?? e);
-        if (!isTransient(e)) return undefined;
+        if (!isTransient(e)) {
+          await this.sink.push(
+            "system",
+            `Slack refused the bot token of workspace "${this.workspace}": ${e?.message ?? e}. Its channels aren't watched. Tell the user in this terminal to run \`remy setup ${this.workspace}\`, then \`remy start\`.`,
+          );
+          return undefined;
+        }
       }
       await Bun.sleep(30_000);
     }
@@ -435,9 +441,9 @@ export async function slackChecks(workspace: string, settings: SlackSettings): P
   if (token) {
     const who = await new Slack(token)
       .whoami()
-      .catch((e) => ({ error: String(e?.message ?? e), transient: isTransient(e) }));
+      .catch((e) => ({ error: String(e?.message ?? e), unreachable: isTransient(e) }));
     if ("error" in who)
-      out.push({ label: "Slack bot token works", ok: false, hint: who.error, transient: who.transient });
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, optional: who.unreachable });
     else {
       const lacks = (want: string[]) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);

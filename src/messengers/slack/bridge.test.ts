@@ -119,28 +119,34 @@ test("a channel thread Remy starts posting in is read from where the watcher lef
   expect(pushes.map(([kind, , m]) => [kind, m.thread])).toEqual([["user_message", "C1/100.0"]]);
 });
 
-/** Start the channel watcher on a Slack whose auth.test fails with `error` once, then works. */
-async function watchAfter(error: Error) {
-  const { bridge } = fakeBridge();
+/** Start the channel watcher on a Slack whose auth.test fails with each of `errors` in turn, then works. */
+async function watchAfter(...errors: Error[]) {
+  const { bridge, pushes } = fakeBridge();
   let asked = 0;
   bridge.slack.whoami = async () => {
-    if (asked++ === 0) throw error;
+    const error = errors[asked++];
+    if (error) throw error;
     return { userId: "UBOT", scopes: ["channels:read", "groups:read", "channels:history", "groups:history"] };
   };
   bridge.slack.memberChannels = async () => [];
   bridge.slack.reactedBy = async () => [];
   // The wait before a retry passes at once; the watch loop's own wait, once it watches, never ends.
-  const sleep = spyOn(Bun, "sleep").mockImplementation(() =>
-    bridge.watcher ? new Promise(() => {}) : Promise.resolve(),
-  );
+  const waits: unknown[] = [];
+  const sleep = spyOn(Bun, "sleep").mockImplementation((ms) => {
+    if (bridge.watcher) return new Promise(() => {});
+    waits.push(ms);
+    return Promise.resolve();
+  });
   void bridge.startWatching();
   await new Promise((r) => setTimeout(r, 20));
   sleep.mockRestore();
-  return { bridge, asked };
+  return { bridge, asked, waits, pushes };
 }
 
 test("channels are watched once Slack can be reached, when it couldn't at the start", async () => {
-  const { bridge } = await watchAfter(new TypeError("Unable to connect"));
+  const { bridge, waits, pushes } = await watchAfter(new TypeError("Unable to connect"));
+  expect(waits).toEqual([30_000]);
+  expect(pushes).toEqual([]);
   expect(bridge.botUserId).toBe("UBOT");
   expect(bridge.watcher).toBeDefined();
 });
@@ -149,4 +155,17 @@ test("a token Slack refuses isn't tried again", async () => {
   const { bridge, asked } = await watchAfter(new SlackError("auth.test", "invalid_auth"));
   expect(asked).toBe(1);
   expect(bridge.watcher).toBeUndefined();
+});
+
+test("a token refused once Slack can be reached again is told to the coordinator, once", async () => {
+  const { bridge, asked, pushes } = await watchAfter(
+    new TypeError("Unable to connect"),
+    new SlackError("auth.test", "token_revoked"),
+  );
+  expect(asked).toBe(2);
+  expect(bridge.watcher).toBeUndefined();
+  expect(pushes.length).toBe(1);
+  expect(pushes[0]![0]).toBe("system");
+  for (const part of [`"${bridge.workspace}"`, "token_revoked", `remy setup ${bridge.workspace}`])
+    expect(pushes[0]![1]).toContain(part);
 });

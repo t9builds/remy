@@ -48,10 +48,10 @@ export type Sink = {
 };
 
 /**
- * One line of `remy doctor`. A failing `optional` check warns instead of failing. A `transient` failure (the app
- * couldn't be reached) says nothing about the settings, so the daemon opens the app anyway and its bridge keeps trying.
+ * One line of `remy doctor`. A failing `optional` check warns instead of failing: the app opens all the same. An app
+ * that couldn't be reached is one, since that says nothing about its settings and its bridge keeps trying.
  */
-export type Check = { label: string; ok: boolean; hint?: string; optional?: boolean; transient?: boolean };
+export type Check = { label: string; ok: boolean; hint?: string; optional?: boolean };
 
 /** The checks that keep something from working. */
 export const blocking = <C extends Check>(checks: C[]) => checks.filter((c) => !c.ok && !c.optional);

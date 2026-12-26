@@ -2775,25 +2775,47 @@ class Fanout {
       return live;
     return live.filter((k) => k === this.main || opts.expect_reply || parts[k]);
   }
+  async deliver(what, to, send) {
+    let error;
+    for (const group of [to, this.kinds.filter((k) => !to.includes(k))]) {
+      let taken = false;
+      for (const k of group) {
+        try {
+          await send(k, this.members.get(k));
+          taken = true;
+        } catch (e) {
+          error ??= e;
+          this.log(`${what} failed`, k, e?.message ?? e);
+        }
+      }
+      if (taken)
+        return;
+    }
+    throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+  }
   async post(text, opts = {}) {
     const parts = opts.thread ? decodeId(opts.thread) : {};
     const out = {};
-    let error;
-    for (const k of this.targets(opts, parts)) {
-      try {
-        out[k] = await this.members.get(k).post(text, { ...opts, thread: parts[k] });
-      } catch (e) {
-        error ??= e;
-        this.log("post failed", k, e?.message ?? e);
-      }
-    }
-    if (!Object.keys(out).length)
-      throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+    await this.deliver("post", this.targets(opts, parts), async (k, m) => {
+      out[k] = await m.post(text, { ...opts, thread: parts[k] });
+    });
     return encodeId(out);
   }
   async update(id, text) {
-    for (const [k, part] of Object.entries(decodeId(id)))
-      await this.members.get(k)?.update(part, text);
+    const errors = [];
+    const failed = [];
+    for (const [k, part] of Object.entries(decodeId(id))) {
+      try {
+        await this.members.get(k)?.update(part, text);
+      } catch (e) {
+        const why = e?.message ?? e;
+        this.log("update failed", k, why);
+        errors.push(e);
+        failed.push(`not edited in ${messengerLabel(k)} (${why})`);
+      }
+    }
+    if (errors.length)
+      throw new AggregateError(errors, failed.join("; "));
   }
   async pin(id) {
     for (const [k, part] of Object.entries(decodeId(id)))
@@ -2801,8 +2823,7 @@ class Fanout {
   }
   async askPermission(p) {
     const to = this.mode === "follow" ? this.targets({}, {}) : this.kinds;
-    for (const k of to)
-      await this.members.get(k).askPermission(p);
+    await this.deliver("permission prompt", to, (_, m) => m.askPermission(p));
   }
   answered(session) {
     for (const m of this.members.values())
@@ -3449,8 +3470,10 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
         return await this.slack.whoami();
       } catch (e) {
         this.log("auth.test failed", e?.message ?? e);
-        if (!isTransient(e))
+        if (!isTransient(e)) {
+          await this.sink.push("system", `Slack refused the bot token of workspace "${this.workspace}": ${e?.message ?? e}. Its channels aren't watched. Tell the user in this terminal to run \`remy setup ${this.workspace}\`, then \`remy start\`.`);
           return;
+        }
       }
       await Bun.sleep(30000);
     }
@@ -3595,9 +3618,9 @@ async function slackChecks(workspace, settings) {
   const token = readToken(workspace, "slack-bot");
   out.push({ label: "Slack bot token", ok: !!token, hint: fix });
   if (token) {
-    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e), transient: isTransient(e) }));
+    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e), unreachable: isTransient(e) }));
     if ("error" in who)
-      out.push({ label: "Slack bot token works", ok: false, hint: who.error, transient: who.transient });
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, optional: who.unreachable });
     else {
       const lacks = (want) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);
@@ -3994,7 +4017,7 @@ async function openWorkspaces(workspaces, sink, opts) {
     const checks = await checkWorkspace(ws);
     const working = [];
     for (const k of messengersOf(ws)) {
-      const problems = blocking(checks.filter((c) => c.messenger === k && !c.transient));
+      const problems = blocking(checks.filter((c) => c.messenger === k));
       if (problems.length)
         off.push({
           workspace: ws.name,
@@ -5153,19 +5176,26 @@ async function showWaitingList(m, prev, text, log) {
       return { id: prev.id, text };
     } catch (e) {
       const why = String(e?.message ?? e);
-      if (/message is not modified/i.test(why))
+      const failed = failedEdits(e);
+      if (!failed.length)
         return { id: prev.id, text };
-      if (!MESSAGE_GONE.test(why)) {
+      if (!failed.every((x) => MESSAGE_GONE.test(x))) {
         log("waiting list edit failed, will retry", why);
         return prev;
       }
       log("waiting list message gone, posting a new one", why);
     }
   }
-  const id = await m.post(text);
-  await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
-  return { id, text };
+  try {
+    const id = await m.post(text);
+    await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
+    return { id, text };
+  } catch (e) {
+    log("waiting list post failed, will retry", e?.message ?? e);
+    return prev;
+  }
 }
+var failedEdits = (e) => (e instanceof AggregateError ? e.errors : [e]).map((x) => String(x?.message ?? x)).filter((why) => !/message is not modified/i.test(why));
 var MESSAGE_GONE = /message to edit not found|message can't be edited|message_not_found|cant_update_message/i;
 function composeWaitingList(snap, workspace, entries, workspaceOf) {
   const sessions = snap.sessions.filter((s) => workspaceOf(s) === workspace);

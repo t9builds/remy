@@ -6,7 +6,8 @@ import { formatWaitingList, type WaitingItem, waitingListOf } from "../sessions/
 
 /**
  * Show `text` in the message `prev` points to, or post and pin a new one when that message is gone. Returns what to
- * remember: still `prev` after an edit that failed for another reason (offline, rate limited), so the next refresh retries.
+ * remember: still `prev` after an edit that failed for another reason (offline, rate limited) or a failed post, so the
+ * next refresh retries.
  */
 export async function showWaitingList(
   m: Messenger,
@@ -21,18 +22,31 @@ export async function showWaitingList(
       return { id: prev.id, text };
     } catch (e: any) {
       const why = String(e?.message ?? e);
-      if (/message is not modified/i.test(why)) return { id: prev.id, text };
-      if (!MESSAGE_GONE.test(why)) {
+      const failed = failedEdits(e);
+      if (!failed.length) return { id: prev.id, text };
+      // Post anew only once no app is merely out of reach: it would miss the new message and keep a stale one.
+      if (!failed.every((x) => MESSAGE_GONE.test(x))) {
         log("waiting list edit failed, will retry", why);
         return prev;
       }
       log("waiting list message gone, posting a new one", why);
     }
   }
-  const id = await m.post(text);
-  await m.pin?.(id).catch((e: any) => log("waiting list pin failed", e?.message ?? e));
-  return { id, text };
+  try {
+    const id = await m.post(text);
+    await m.pin?.(id).catch((e: any) => log("waiting list pin failed", e?.message ?? e));
+    return { id, text };
+  } catch (e: any) {
+    log("waiting list post failed, will retry", e?.message ?? e);
+    return prev;
+  }
 }
+
+/** Why each app didn't take an edit (a Fanout throws them together); one that already shows the text needs nothing. */
+const failedEdits = (e: unknown): string[] =>
+  (e instanceof AggregateError ? e.errors : [e])
+    .map((x) => String(x?.message ?? x))
+    .filter((why) => !/message is not modified/i.test(why));
 
 /** Errors that mean the message can't be edited any more: Telegram's, then Slack's. */
 const MESSAGE_GONE = /message to edit not found|message can't be edited|message_not_found|cant_update_message/i;
