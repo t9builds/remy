@@ -3,6 +3,7 @@ status: accepted
 ---
 
 > Which calls go to a person is narrowed by [ADR-0009](0009-agents-decide-people-only-for-critical.md).
+> The lenses, and which findings get fixed, are changed by [ADR-0022](0022-review-puts-bugs-first.md).
 
 # A verifier runs parallel reviewers and hands their findings to a fixer, within one step
 

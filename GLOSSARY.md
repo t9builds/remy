@@ -84,11 +84,11 @@ An agent that checks a change it didn't write: its reviewers find what's wrong, 
 _Avoid_: checker
 
 **Reviewer**:
-A verifier's subagent that looks for problems in a change through one lens (correctness, design or proof) and changes nothing.
+A verifier's subagent that looks for problems in a change through one lens (flow, reach or upkeep) and changes nothing.
 _Avoid_: verifier, critic
 
 **Finding**:
-A problem a reviewer reports, with where it is and the evidence; the verifier sorts each one into fix, decided, person or dismissed.
+A problem a reviewer reports, with where it is and the evidence; the verifier sorts each one into fix, decided, person, noted (real, but listed instead of fixed) or dismissed.
 _Avoid_: issue, comment
 
 **Fixer**:
@@ -104,7 +104,7 @@ The branch a PR merges into: the trunk, or the branch of the PR below it in a st
 _Avoid_: target, parent
 
 **Verification skill**:
-A skill a repo owns (`.claude/skills/verify-<app>/`) that launches the app in isolation, drives it the way a user does and captures evidence; the proof reviewer and `/remy:verify` follow it.
+A skill a repo owns (`.claude/skills/verify-<app>/`) that launches the app in isolation, drives it the way a user does and captures evidence; the upkeep reviewer and `/remy:verify` follow it.
 _Avoid_: test script, e2e suite
 
 **Feature map**:
