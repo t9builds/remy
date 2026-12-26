@@ -1532,12 +1532,12 @@ async function lateVerdict(run, f, env) {
   const report = silent ? agentReport(run, step, agent, env) : undefined;
   if (!report)
     return false;
-  const d = await env.pr(run.pr);
-  if (d?.state === "CLOSED")
-    return false;
-  if (run.mergeSha || !report.head || report.head === run.head)
+  if (run.mergeSha)
     return true;
-  return report.verdict === "fixed" && report.head === d?.head;
+  if (report.verdict === "pass" && report.head && report.head !== run.head)
+    return false;
+  const d = await env.pr(run.pr);
+  return !d || d.state === "OPEN";
 }
 var agentReport = (run, step, agent, env) => env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
 async function awaitingFix(run, f, env) {

@@ -35,7 +35,7 @@ export type Report = {
   step: string;
   verdict?: "pass" | "fail" | "fixed";
   summary?: string;
-  /** The PR's head when the agent reported: the commit its verdict covers. */
+  /** The PR's head when the agent reported. It can be newer than the commit the agent read. */
   head?: string;
   /** The session that reported, so its transcript can be found (`remy trace`). */
   session?: string;
@@ -533,10 +533,11 @@ async function held(run: Run, f: Factory, env: Env, now: number): Promise<boolea
 
 /**
  * Whether the run is held because its agent hadn't reported (`reportOf`) and that agent's verdict has landed since.
- * A report names the PR's head when it was made, not the commit the agent read. So a `pass` or `fail` counts only on
- * the commit the run checks: on a newer head it would vouch for commits nobody reviewed. A `fixed` may also name the
- * PR's head now, since the agent pushed. After the merge the agent checks what was deployed, so the head says nothing.
- * On a closed PR there is nothing left to go on with. Otherwise the run stays held for the user.
+ * Before the pipeline's merge it counts only while the PR is open (or can't be looked up): on a merged or closed one
+ * there is nothing left to fix or merge. A report names the PR's head when it was made, not the commit the agent read,
+ * so a `pass` counts only on the commit the run checks: on another it could vouch for commits nobody reviewed. A
+ * `fail` or `fixed` counts on any head, since the agent may have pushed and neither lets an unreviewed commit merge.
+ * After the merge the agent checks what was deployed, so neither matters. Otherwise the run stays held for the user.
  */
 async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
   const step = f.steps[run.step];
@@ -545,10 +546,10 @@ async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
   const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
   const report = silent ? agentReport(run, step, agent, env) : undefined;
   if (!report) return false;
+  if (run.mergeSha) return true;
+  if (report.verdict === "pass" && report.head && report.head !== run.head) return false;
   const d = await env.pr(run.pr);
-  if (d?.state === "CLOSED") return false;
-  if (run.mergeSha || !report.head || report.head === run.head) return true;
-  return report.verdict === "fixed" && report.head === d?.head;
+  return !d || d.state === "OPEN";
 }
 
 /** The newest verdict `agent` reported on `step` of this run. */
