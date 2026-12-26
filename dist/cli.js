@@ -2947,7 +2947,7 @@ class Slack {
     });
     const body = await res.json();
     if (!body.ok)
-      throw new SlackError("auth.test", body.error);
+      throw new SlackError("auth.test", body.error ?? `http ${res.status}`);
     return {
       userId: body.user_id,
       scopes: (res.headers.get("x-oauth-scopes") ?? "").split(",").map((s) => s.trim()).filter(Boolean)
@@ -3023,6 +3023,8 @@ class SlackError extends Error {
     this.retryAfter = retryAfter;
   }
 }
+var TRANSIENT = /^(ratelimited|rate_limited|internal_error|fatal_error|service_unavailable|request_timeout|http (429|5\d\d))$/;
+var isTransient = (e) => !(e instanceof SlackError) || TRANSIENT.test(e.code);
 
 // src/messengers/slack/task.ts
 var taskId = (channel, ts) => `${channel}-${ts.replace(".", "-")}`;
@@ -3201,6 +3203,8 @@ class ChannelWatcher {
     try {
       items = await this.slack.reactedBy(this.opts.me, 20);
     } catch (e) {
+      if (isTransient(e))
+        return this.opts.log("reactions.list failed, the next look retries it:", e?.message ?? e);
       this.reactionsOff = true;
       this.opts.log("reactions.list unavailable; the emoji trigger works on top-level messages only:", e?.message ?? e);
       return;
