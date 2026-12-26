@@ -8,10 +8,10 @@ import { homedir } from "node:os";
 import type { Pr } from "../sdk/extension";
 import { readJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
-import { sendToThread } from "../t3/threads";
 import { type AgentRow, listAgents } from "./agents";
 import { type RemyEvent, readEvents } from "./events";
 import { gitInfo, prInfo } from "./git";
+import { messageThread } from "./send";
 import { NO_PR_BRANCHES } from "./snapshot";
 import { agentEnv } from "./spawn";
 import { type Spawned, spawnedEntry } from "./spawned";
@@ -186,7 +186,7 @@ export type ResumeWorld = {
 
 const realWorld: ResumeWorld = {
   run: runSync,
-  sendToThread: (id, text) => sendToThread(id, text),
+  sendToThread: messageThread,
   agents: () => listAgents(true),
   spawned: () => readJson<Spawned>(PATHS.spawned, {}),
   sleep: (ms) => Bun.sleep(ms),

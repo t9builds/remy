@@ -1,5 +1,7 @@
 /** Closing agents: removing a session and its worktree, and recording the ones closed because their PR merged. */
 import type { Pr } from "../sdk/extension";
+import type { Machine } from "../t3/machines";
+import { settleRemoteThread } from "../t3/remote-threads";
 import { settleThread } from "../t3/threads";
 import { isThreadsOwn, listClaudeSessions } from "./agents";
 import { removeWorktree, worktreeBranch } from "./git";
@@ -28,6 +30,8 @@ function closeSession(id: string, run: Run = runSync): string {
 /** What closing an agent in T3 reaches the machine through; tests fake it. */
 export type ThreadWorld = {
   settle: (id: string) => Promise<void>;
+  /** The same on a linked machine, whose running turn T3 stops itself. */
+  settleRemote: (machine: Machine, id: string) => Promise<void>;
   /** Interrupt the turn the agent is in; false when its process isn't found. */
   interrupt: (agent: Spawned[string]) => Promise<boolean>;
   removeWorktree: typeof removeWorktree;
@@ -36,6 +40,7 @@ export type ThreadWorld = {
 
 const realThreadWorld: ThreadWorld = {
   settle: (id) => settleThread(id),
+  settleRemote: (machine, id) => settleRemoteThread(machine, id),
   interrupt: async (agent) => {
     const pid = (await listClaudeSessions().catch(() => [])).find((r) => isThreadsOwn(r, agent))?.pid;
     if (!pid) return false;
@@ -68,12 +73,15 @@ async function settle(id: string, agent: Spawned[string], w: ThreadWorld) {
  * stays in T3, and a message sent there brings both back, but Remy no longer follows it.
  */
 async function closeThread(id: string, agent: Spawned[string], w: ThreadWorld): Promise<string> {
+  const machine = agent.t3?.machine;
   try {
-    await settle(id, agent, w);
+    await (machine ? w.settleRemote(machine, id) : settle(id, agent, w));
   } catch (e: any) {
     return `not removed (${e?.message ?? e})`;
   }
   agent.closed = Date.now();
+  // T3 has no call that removes a worktree on another machine; its own cleanup there does.
+  if (machine) return `thread settled in T3 on ${machine.label}`;
   if (!agent.t3?.cwd) return "thread settled in T3";
   return (await w.removeWorktree(agent.repo, agent.t3.cwd, worktreeBranch(agent.label ?? "")))
     ? "thread settled in T3, worktree removed"

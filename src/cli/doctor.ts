@@ -6,10 +6,13 @@ import type { DaemonStatus } from "../link/protocol";
 import { blocking } from "../messengers/messenger";
 import { checkWorkspace } from "../messengers/workspaces";
 import type { Config } from "../sdk/config";
+import { allows, runtimeMode } from "../sessions/machine";
 import { startsInT3 } from "../sessions/spawn";
 import { PATHS } from "../shared/paths";
 import { VERSION } from "../shared/version";
 import { t3, t3Error } from "../t3/cli";
+import { type LinkedMachine, linkedMachines, machineNamed } from "../t3/machines";
+import { loginEnding, loginProblem, readLogin } from "../t3/mcp";
 import type { CheckRow } from "./ui";
 
 function sh(cmd: string[]) {
@@ -66,6 +69,7 @@ async function t3Checks(c: Config): Promise<CheckRow[]> {
       hint: `T3 starts agents with no permission checks; allow it with "t3": { "fullAccess": true } in ${PATHS.config}`,
     },
   ];
+  if (c.t3?.machines?.length) rows.push(...(await machineChecks(c.t3.machines, c.spawnPermissionMode)));
   if (process.env.REMY_DIR)
     rows.push({
       label: "REMY_DIR in T3",
@@ -73,6 +77,34 @@ async function t3Checks(c: Config): Promise<CheckRow[]> {
       optional: true,
       hint: "agents in T3 get the T3 server's environment: start it with the same REMY_DIR, or their hooks report to ~/.remy",
     });
+  return rows;
+}
+
+/** What keeps agents off the machine `name`, if anything. `mode` is the T3 runtime mode they need. */
+function machineHint(m: LinkedMachine | undefined, mode: string | undefined) {
+  if (!m) return "not linked in T3, or under another name; `remy t3 machines` lists them";
+  if (!m.reachable) return "doesn't answer now; agents start on the next machine";
+  if (mode && !allows(m.access, mode))
+    return `linked with ${m.access} access, but spawnPermissionMode needs ${mode}: link it again with that`;
+  return undefined;
+}
+
+/** Without these an agent starts on this machine instead, so none of them blocks. */
+async function machineChecks(names: string[], permissionMode: string): Promise<CheckRow[]> {
+  const row = (label: string, hint?: string): CheckRow => ({ label, ok: !hint, optional: true, hint });
+  const login = readLogin();
+  const problem = loginProblem(login);
+  if (problem) return [row("T3 login", problem)];
+  const rows = [row("T3 login", loginEnding(login, Date.now()))];
+  const mode = runtimeMode(permissionMode);
+  if (!mode)
+    rows.push(row("agents on linked machines", `T3 has no permission mode "${permissionMode}" (spawnPermissionMode)`));
+  try {
+    const linked = await linkedMachines();
+    rows.push(...names.map((name) => row(`machine ${name}`, machineHint(machineNamed(linked, name), mode))));
+  } catch (e: any) {
+    rows.push(row("linked machines", e?.message ?? String(e)));
+  }
   return rows;
 }
 

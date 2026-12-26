@@ -13,6 +13,8 @@ export type Paint = {
 const same = (s: string) => s;
 const PLAIN: Paint = { name: same, status: (_, s) => s, ci: (_, s) => s, dim: same };
 
+const inT3 = (x: SessionView) => (x.kind !== "t3" ? "" : x.machine ? `, T3 on ${x.machine}` : ", T3");
+
 export function formatTable(s: Snapshot, paint: Paint = PLAIN): string {
   if (!s.sessions.length) return "No sessions running.";
   return s.sessions
@@ -21,7 +23,7 @@ export function formatTable(s: Snapshot, paint: Paint = PLAIN): string {
       const where = x.repo ? `${x.repo}${x.branch ? `@${x.branch}` : ""}` : x.cwd;
       const pr = x.pr ? ` · PR ${prLabel(x.pr, paint)} ${paint.dim(x.pr.url)}` : "";
       const about = x.about ? paint.dim(` — ${aboutOf(x.about, 80)}`) : "";
-      return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${x.kind === "t3" ? ", T3" : ""}]`)} ${where}${pr}${about}`;
+      return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${inT3(x)}]`)} ${where}${pr}${about}`;
     })
     .join("\n");
 }

@@ -363,6 +363,7 @@ var PATHS = {
   waitingList: join(REMY_DIR, "queue.json"),
   spawned: join(REMY_DIR, "spawned.json"),
   nicknames: join(REMY_DIR, "nicknames.json"),
+  t3Login: join(REMY_DIR, "t3-login.json"),
   mcpConfig: join(REMY_DIR, "mcp.json"),
   log: join(REMY_DIR, "daemon.log"),
   socket: join(REMY_DIR, "daemon.sock"),
@@ -2229,6 +2230,10 @@ Decide, then \`remy factory retry ${run.pr}\``).catch((e) => remy.log("couldn't 
       save();
       ticking = false;
     }
+  });
+  remy.on("session.reported", async ({ session, pr, step, verdict, summary, forReporter, model, effort, late }) => {
+    const head = late ? undefined : await headOf(pr);
+    appendReport({ pr, step, verdict, summary, forReporter, head, session: session.sessionId, model, effort });
   });
   remy.on("session.stopped", ({ session, last }) => {
     const run = Object.values(runs).find((r) => r.agent?.name === session.name);
@@ -4234,11 +4239,116 @@ async function openWorkspaces(workspaces, sink, opts) {
 }
 var quietSink = { push: async () => {}, permission: async () => {}, log: () => {} };
 
+// src/t3/mcp.ts
+class ToolError extends Error {
+  mayHaveRun;
+  code;
+  constructor(message, mayHaveRun = false, code) {
+    super(message);
+    this.mayHaveRun = mayHaveRun;
+    this.code = code;
+  }
+}
+var PROTOCOL = "2025-06-18";
+var TIMEOUT_MS = 20000;
+var readLogin = () => readJson(PATHS.t3Login, undefined);
+function loginProblem(login, now = Date.now()) {
+  if (!login)
+    return "not signed in to T3; run `remy t3 login`";
+  return login.expiresAt <= now ? "the T3 login ran out; run `remy t3 login`" : undefined;
+}
+var WARN_BEFORE_MS = 3 * 24 * 60 * 60000;
+function loginEnding(login, now) {
+  if (!login || login.expiresAt - now > WARN_BEFORE_MS)
+    return;
+  const day = new Date(login.expiresAt).toISOString().slice(0, 10);
+  return login.expiresAt <= now ? "\uD83D\uDD11 Remy's T3 login ran out, so agents start on this machine only. Run `remy t3 login` to sign in again." : `\uD83D\uDD11 Remy's T3 login ends on ${day}. Run \`remy t3 login\` before then, or agents start on this machine only.`;
+}
+function parseReply(contentType, text) {
+  const json = contentType?.includes("text/event-stream") ? text.split(`
+`).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("") : text;
+  return JSON.parse(json);
+}
+function refusal(text) {
+  let r = {};
+  try {
+    r = JSON.parse(text);
+  } catch {}
+  const message = r.message ?? (text || "T3 refused without saying why");
+  return new ToolError(message, /may still have run/.test(message), r.code);
+}
+function toolsOf(login, send = fetch) {
+  let session;
+  const post = (body, timeoutMs) => send(login.url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${login.token}`,
+      ...session && { "mcp-session-id": session, "mcp-protocol-version": PROTOCOL }
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", ...body }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  async function open() {
+    session = undefined;
+    const params = { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "remy", version: "1" } };
+    const r = await post({ id: 0, method: "initialize", params }, TIMEOUT_MS).catch((e) => {
+      throw new ToolError(`the T3 server doesn't answer (${e?.message ?? e})`);
+    });
+    await r.text();
+    if (r.status === 401)
+      throw new ToolError("T3 no longer accepts Remy's login; run `remy t3 login`");
+    session = r.headers.get("mcp-session-id") ?? undefined;
+    if (!r.ok || !session)
+      throw new ToolError(`the T3 server didn't start an MCP session (HTTP ${r.status})`);
+    await (await post({ method: "notifications/initialized" }, TIMEOUT_MS)).text();
+  }
+  return async (name, args, timeoutMs = TIMEOUT_MS) => {
+    const problem = loginProblem(login);
+    if (problem)
+      throw new ToolError(problem);
+    const call = async () => {
+      try {
+        const r = await post({ id: 1, method: "tools/call", params: { name, arguments: args } }, timeoutMs);
+        return { status: r.status, type: r.headers.get("content-type"), text: await r.text() };
+      } catch (e) {
+        throw new ToolError(`T3 didn't answer ${name} (${e?.message ?? e})`, true);
+      }
+    };
+    if (!session)
+      await open();
+    let r = await call();
+    if (r.status === 404 || r.status === 401) {
+      await open();
+      r = await call();
+    }
+    if (r.status !== 200)
+      throw new ToolError(`T3 answered ${name} with HTTP ${r.status}`, r.status >= 500);
+    const reply = parseReply(r.type, r.text);
+    if (reply.error)
+      throw new ToolError(reply.error.message);
+    if (reply.result?.isError)
+      throw refusal(reply.result.content?.[0]?.text ?? "");
+    return reply.result?.structuredContent;
+  };
+}
+var tools;
+var callTool = async (name, args, timeoutMs) => {
+  const login = readLogin();
+  const problem = loginProblem(login);
+  if (!login || problem)
+    throw new ToolError(problem ?? "not signed in to T3");
+  if (tools?.login.token !== login.token)
+    tools = { login, call: toolsOf(login) };
+  return tools.call(name, args, timeoutMs);
+};
+
 // src/t3/cli.ts
 import { existsSync as existsSync9 } from "fs";
 import { homedir as homedir3 } from "os";
 import { join as join9 } from "path";
-var TIMEOUT_MS = 60000;
+var TIMEOUT_MS2 = 60000;
 function t3Command() {
   const installed = join9(homedir3(), ".t3", "bin", "t3");
   return Bun.which("t3") ?? (existsSync9(installed) ? installed : undefined);
@@ -4251,7 +4361,7 @@ var t3 = async (args, stdin) => {
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
     stdout: "pipe",
     stderr: "pipe",
-    timeout: TIMEOUT_MS
+    timeout: TIMEOUT_MS2
   });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { ok: code === 0, out: out.trim(), err: err.trim() };
@@ -4331,6 +4441,95 @@ async function settleThread(id, run = t3) {
   await call(run, ["thread", "settle", id]);
 }
 
+// src/t3/remote-threads.ts
+var linkTo = (machine, id) => `https://app.t3.codes/threads/${machine.id}/${encodeURIComponent(id)}`;
+var START_TIMEOUT_MS = 90000;
+async function startRemoteThread(o, call = callTool) {
+  const request = crypto.randomUUID();
+  const at = { environmentId: o.machine.id };
+  const launch = {
+    ...at,
+    projectId: o.project,
+    title: o.title,
+    message: o.prompt,
+    modelSelection: { instanceId: "claudeAgent", model: o.model, options: { effort: o.effort } },
+    runtimeMode: o.mode,
+    workspaceStrategy: {
+      type: "worktree",
+      baseRef: o.worktree.base,
+      branch: o.worktree.branch,
+      startFromOrigin: true
+    },
+    outputSchema: o.result,
+    clientRequestId: request
+  };
+  const { threadId, runId } = await call("t3_thread_launch", launch, START_TIMEOUT_MS).catch(async (e) => {
+    if (!(e instanceof ToolError && e.mayHaveRun))
+      throw e;
+    const query = { ...at, projectId: o.project, clientRequestId: request };
+    const { threads } = await call("t3_thread_list", query).catch(() => ({ threads: [] }));
+    if (!threads[0])
+      throw e;
+    return { threadId: threads[0].threadId, runId: threads[0].latestRunId };
+  });
+  return { id: threadId, run: runId, link: linkTo(o.machine, threadId) };
+}
+var failure = (kind, last) => kind === "usage_limit" ? last ?? "You've hit your usage limit" : [kind, last].filter(Boolean).join(": ");
+async function readRemoteThread(machine, id, call = callTool) {
+  const query = { environmentId: machine.id, threadId: id, limit: 20, runLimit: 5, maxCharsPerItem: 20000 };
+  const read = await call("t3_thread_read", query).catch((e) => {
+    if (e instanceof ToolError && e.code === "thread_not_found")
+      return;
+    throw e;
+  });
+  if (!read || read.thread.archived)
+    return;
+  const t = read.thread;
+  const newest = read.recentRuns.reduce((a, b) => a && a.ordinal > b.ordinal ? a : b, undefined);
+  const last = read.items.findLast((i) => i.type === "assistant_message" && i.runId === newest?.runId)?.text;
+  const status = statusOf({ ...t, waitingForInput: t.pendingRequestCount > 0 });
+  return {
+    status,
+    branch: t.branch ?? undefined,
+    error: status === "failed" ? failure(t.lastErrorClass, last ?? undefined) : undefined,
+    turn: newest?.status === "completed" ? { id: newest.runId, last: last ?? undefined } : undefined,
+    question: t.pendingQuestionRequestIds?.[0]
+  };
+}
+async function threadResult(machine, id, run, call = callTool) {
+  const query = { environmentId: machine.id, threadId: id, runId: run, timeoutMs: 1 };
+  return (await call("t3_thread_wait", query)).output;
+}
+async function readQuestions(machine, id, requestId, call = callTool) {
+  const query = { environmentId: machine.id, threadId: id, action: "read", requestId };
+  return (await call("t3_pending_request", query)).questions;
+}
+async function answerQuestions(machine, id, requestId, answers, call = callTool) {
+  await call("t3_pending_request", { environmentId: machine.id, threadId: id, action: "respond", requestId, answers });
+}
+async function sendToRemoteThread(machine, id, text, call = callTool) {
+  await call("t3_thread_send", { environmentId: machine.id, threadId: id, message: text });
+}
+async function settleRemoteThread(machine, id, call = callTool, sleep = Bun.sleep) {
+  const thread = { environmentId: machine.id, threadId: id };
+  const settle = () => call("t3_thread_organize", { ...thread, action: "settle" });
+  const running = await readRemoteThread(machine, id, call);
+  if (!running)
+    return;
+  if (running.status !== "busy" && running.status !== "waiting")
+    return void await settle();
+  await call("t3_thread_interrupt", { ...thread, stop: true });
+  for (let i = 0;; i++) {
+    await sleep(500);
+    try {
+      return void await settle();
+    } catch (e) {
+      if (i >= 20)
+        throw e;
+    }
+  }
+}
+
 // src/sessions/run.ts
 async function run2(cmd, cwd, timeout) {
   try {
@@ -4351,7 +4550,7 @@ async function listClaudeSessions(all = false) {
 }
 var openThreads = (spawned) => Object.entries(spawned).flatMap(([name, s]) => s.t3 && s.id && !s.merged && !s.closed ? [{ ...s, name }] : []);
 async function threadRows(spawned, t3) {
-  const agents = openThreads(spawned);
+  const agents = openThreads(spawned).filter((a) => !a.t3.machine);
   const byRepo = new Map(await Promise.all([...new Set(agents.map((a) => a.repo))].map(async (repo) => [
     repo,
     await listThreads(repo, t3).catch(() => {
@@ -4378,6 +4577,31 @@ async function threadRows(spawned, t3) {
   });
   return (await Promise.all(rows)).flat();
 }
+async function remoteRows(spawned, call) {
+  const rows = openThreads(spawned).map(async (a) => {
+    const machine = a.t3.machine;
+    if (!machine)
+      return [];
+    const { thread, silent } = await readRemoteThread(machine, a.id, call).then((thread) => ({ thread, silent: false }), () => ({ thread: undefined, silent: true }));
+    if (!thread && !silent)
+      return [];
+    return [
+      {
+        sessionId: a.id,
+        name: a.name,
+        kind: "t3",
+        status: thread?.status ?? "unreachable",
+        cwd: a.repo,
+        startedAt: a.startedAt,
+        link: a.t3.link,
+        error: thread?.error,
+        machine: machine.label,
+        branch: thread?.branch
+      }
+    ];
+  });
+  return (await Promise.all(rows)).flat();
+}
 var isThreadsOwn = (row, agent) => !!agent.t3 && (row.sessionId === agent.sessionId || row.name === agent.t3.title);
 function joinRows(claude, threads, spawned) {
   const inside = new Map;
@@ -4391,8 +4615,12 @@ function joinRows(claude, threads, spawned) {
 }
 async function listAgents(all = false) {
   const spawned = readJson(PATHS.spawned, {});
-  const [claude, threads] = await Promise.all([listClaudeSessions(all), threadRows(spawned)]);
-  return joinRows(claude, threads, spawned);
+  const [claude, threads, remote] = await Promise.all([
+    listClaudeSessions(all),
+    threadRows(spawned),
+    remoteRows(spawned)
+  ]);
+  return joinRows(claude, [...threads, ...remote], spawned);
 }
 
 // src/sessions/kitchen-names.ts
@@ -4633,6 +4861,7 @@ async function nameSession(input, live) {
 // src/sessions/format.ts
 var same = (s) => s;
 var PLAIN = { name: same, status: (_, s) => s, ci: (_, s) => s, dim: same };
+var inT3 = (x) => x.kind !== "t3" ? "" : x.machine ? `, T3 on ${x.machine}` : ", T3";
 function formatTable(s, paint = PLAIN) {
   if (!s.sessions.length)
     return "No sessions running.";
@@ -4640,7 +4869,7 @@ function formatTable(s, paint = PLAIN) {
     const where = x.repo ? `${x.repo}${x.branch ? `@${x.branch}` : ""}` : x.cwd;
     const pr = x.pr ? ` \xB7 PR ${prLabel(x.pr, paint)} ${paint.dim(x.pr.url)}` : "";
     const about = x.about ? paint.dim(` \u2014 ${aboutOf(x.about, 80)}`) : "";
-    return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${x.kind === "t3" ? ", T3" : ""}]`)} ${where}${pr}${about}`;
+    return `${paint.name(x.name)} ${paint.status(x.status, `[${x.status}${x.spawned ? ", spawned" : ""}${inT3(x)}]`)} ${where}${pr}${about}`;
   }).join(`
 `);
 }
@@ -4674,6 +4903,12 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 
 // src/sessions/events.ts
 import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync5, writeFileSync as writeFileSync3 } from "fs";
+function trim(s, n, end = 0) {
+  if (typeof s !== "string" || !s)
+    return;
+  return s.length > n + end ? `${s.slice(0, n)}\u2026${s.slice(s.length - end)}` : s;
+}
+var trimLast = (s) => trim(s, 3000, 1500);
 var MAX_BYTES = 10 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
@@ -4728,8 +4963,9 @@ async function gitInfo(cwd) {
 var worktreeBranch = (label) => `worktree-${label}`;
 var hasBranch = (cwd, name) => Bun.spawnSync(["git", "show-ref", "--verify", "--quiet", `refs/heads/${name}`], { cwd }).exitCode === 0;
 var FETCH_TIMEOUT_MS = 30000;
+var originHead = (cwd) => run2(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd);
 async function worktreeBase(cwd) {
-  const head = await run2(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd);
+  const head = await originHead(cwd);
   if (!head)
     return "HEAD";
   await run2(["git", "fetch", "origin", head.replace(/^origin\//, "")], cwd, FETCH_TIMEOUT_MS);
@@ -5023,7 +5259,7 @@ async function takeSnapshot(config = loadConfig()) {
   const sessions = await Promise.all(agents.map(async (a) => {
     const ev = latest.get(a.sessionId);
     const cwd = ev?.cwd && ev.ts >= a.startedAt ? ev.cwd : a.cwd;
-    const git = await gitInfo(cwd);
+    const git = a.machine ? { repo: githubRepoOf(cwd), branch: a.branch } : await gitInfo(cwd);
     const branch = await resolveBranch(git.branch, cwd, ev?.transcript_path);
     const pr = branch && !NO_PR_BRANCHES.has(branch) ? await prInfo(cwd, branch) : undefined;
     const spawn = spawnedEntry(spawned, a.name, a.sessionId);
@@ -5034,6 +5270,7 @@ async function takeSnapshot(config = loadConfig()) {
       status: a.status ?? "ended",
       link: a.link,
       error: a.error,
+      machine: a.machine,
       claudeSession: a.claudeSession,
       cwd,
       startedAt: a.startedAt,
@@ -5120,6 +5357,7 @@ function closeSession(id, run = runSync) {
 }
 var realThreadWorld = {
   settle: (id) => settleThread(id),
+  settleRemote: (machine, id) => settleRemoteThread(machine, id),
   interrupt: async (agent) => {
     const pid = (await listClaudeSessions().catch(() => [])).find((r) => isThreadsOwn(r, agent))?.pid;
     if (!pid)
@@ -5148,12 +5386,15 @@ async function settle(id, agent, w) {
   }
 }
 async function closeThread(id, agent, w) {
+  const machine = agent.t3?.machine;
   try {
-    await settle(id, agent, w);
+    await (machine ? w.settleRemote(machine, id) : settle(id, agent, w));
   } catch (e) {
     return `not removed (${e?.message ?? e})`;
   }
   agent.closed = Date.now();
+  if (machine)
+    return `thread settled in T3 on ${machine.label}`;
   if (!agent.t3?.cwd)
     return "thread settled in T3";
   return await w.removeWorktree(agent.repo, agent.t3.cwd, worktreeBranch(agent.label ?? "")) ? "thread settled in T3, worktree removed" : "stopped; worktree kept (uncommitted or unpushed work)";
@@ -5179,6 +5420,205 @@ function formatMerged(spawned) {
     return "No merged agents.";
   return rows.map(([name, s]) => `${name} \xB7 ${s.label ?? s.repo} \xB7 PR #${s.merged.number} merged ${new Date(s.merged.at).toLocaleString()} \xB7 ${s.merged.cleanup} ${s.merged.pr}`).join(`
 `);
+}
+
+// src/t3/machines.ts
+async function linkedMachines(call = callTool) {
+  const { links } = await call("t3_environment_links", {});
+  return links.map((l) => ({
+    id: l.environmentId,
+    label: l.label,
+    access: l.access,
+    reachable: l.status === "reachable",
+    expiresAt: Date.parse(l.expiresAt)
+  }));
+}
+var machineNamed = (machines, name) => machines.find((m) => m.id === name || m.label.toLowerCase() === name.toLowerCase());
+async function shortOf(id, call = callTool) {
+  const { machine } = await call("t3_environment_read", { environmentId: id });
+  return Object.entries(machine?.pressure ?? {}).filter(([, level]) => level === "elevated" || level === "severe").map(([what]) => what);
+}
+async function projectFor(id, repo, call = callTool) {
+  const key = `github.com/${repo}`.toLowerCase();
+  for (let cursor = 0;cursor !== null; ) {
+    const page = await call("t3_project_list", { environmentId: id, cursor, limit: 100 });
+    const hit = page.projects.find((p) => p.repositoryIdentity?.canonicalKey.toLowerCase() === key);
+    if (hit)
+      return hit.id;
+    cursor = page.nextCursor;
+  }
+  return;
+}
+
+// src/sessions/machine.ts
+var RUNTIME_MODES = {
+  default: "approval-required",
+  acceptEdits: "auto-accept-edits",
+  auto: "auto",
+  bypassPermissions: "full-access"
+};
+var BY_REACH = ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"];
+var runtimeMode = (mode) => RUNTIME_MODES[mode];
+var allows = (access, mode) => BY_REACH.indexOf(access) >= BY_REACH.indexOf(mode);
+function boundHere(a) {
+  if (!a.worktree)
+    return "the agent has no worktree of its own";
+  return a.prompt.includes(REMY_DIR) ? "its task has files on this machine" : undefined;
+}
+async function placeOn(m, repo, mode, call) {
+  if (!m.reachable)
+    return { why: "doesn't answer" };
+  if (!allows(m.access, mode))
+    return { why: `is linked with ${m.access} access, not ${mode}` };
+  const [short, project] = await Promise.all([shortOf(m.id, call), projectFor(m.id, repo, call)]);
+  if (short.length)
+    return { why: `is short of ${short.join(" and ")}` };
+  return project ? { project } : { why: `has no T3 project for ${repo}` };
+}
+var reason = (e) => e instanceof Error ? e.message : String(e);
+async function tryOn(m, a, at, call) {
+  const place = await placeOn(m, at.repo, at.mode, call).catch((e) => ({ why: `: ${reason(e)}`, project: undefined }));
+  if (!place.project)
+    return `${m.label} ${place.why}`;
+  const { title, prompt, model, effort, result } = a;
+  const machine = { id: m.id, label: m.label };
+  const worktree = { base: at.base, branch: a.branch };
+  const o = { machine, project: place.project, title, prompt, model, effort, mode: at.mode, worktree, result };
+  try {
+    return { ...await startRemoteThread(o, call), machine };
+  } catch (e) {
+    if (e instanceof ToolError && e.mayHaveRun)
+      throw new Error(`"${title}" may have started on ${m.label}, so it wasn't started again; look there. ${e.message}`);
+    return `${m.label}: ${reason(e)}`;
+  }
+}
+async function startOnMachine(a, settings, call = callTool) {
+  const names = settings.machines ?? [];
+  if (!names.length)
+    return { skipped: [] };
+  const [repo, base, mode] = [githubRepoOf(a.cwd), await originHead(a.cwd), runtimeMode(a.mode)];
+  if (!repo || !base)
+    return { skipped: ["the repo has no GitHub origin"] };
+  if (!mode)
+    return { skipped: [`T3 has no permission mode "${a.mode}"`] };
+  const bound = boundHere(a);
+  if (bound)
+    return { skipped: [bound] };
+  let linked;
+  try {
+    linked = await linkedMachines(call);
+  } catch (e) {
+    return { skipped: [reason(e)] };
+  }
+  const skipped = [];
+  for (const name of names) {
+    const m = machineNamed(linked, name);
+    const tried = m ? await tryOn(m, a, { repo, base, mode }, call) : `${name} isn't linked in T3`;
+    if (typeof tried !== "string")
+      return { started: tried, skipped };
+    skipped.push(tried);
+  }
+  return { skipped };
+}
+var loginWarning = () => loginEnding(readLogin(), Date.now());
+
+// src/sessions/remote-agents.ts
+var realWorld = {
+  spawned: () => readJson(PATHS.spawned, {}),
+  record: (id, change) => {
+    const spawned = readJson(PATHS.spawned, {});
+    const agent = threadAgent(spawned, id);
+    if (!agent?.t3)
+      return;
+    Object.assign(agent.t3, change);
+    writeJson(PATHS.spawned, spawned);
+  },
+  append: appendEvent,
+  now: () => Date.now(),
+  read: (machine, id) => readRemoteThread(machine, id),
+  questions: (machine, id, request) => readQuestions(machine, id, request),
+  answer: (machine, id, request, answers) => answerQuestions(machine, id, request, answers),
+  result: (machine, id, run) => threadResult(machine, id, run)
+};
+var LATE_MS = 60000;
+var openAgents = (spawned) => Object.entries(spawned).filter(([, s]) => s.t3?.machine && s.id && !s.closed && !s.merged).map(([name, s]) => ({ ...s, name }));
+function createRemoteAgents(deps, w = realWorld) {
+  const waiting = new Map;
+  const worked = new Map;
+  const event = (a, event, more) => w.append({ ts: w.now(), event, session_id: a.id, cwd: a.repo, ...more });
+  async function relay(a, request) {
+    const { machine } = a.t3;
+    const questions = await w.questions(machine, a.id, request);
+    event(a, "PermissionRequest", {
+      type: "AskUserQuestion",
+      message: questions.map((q) => q.question).join(" \xB7 ")
+    });
+    const { answers } = await deps.ask({ sessionId: a.id, cwd: a.repo, questions });
+    if (!answers)
+      return;
+    const byId = questions.flatMap((q) => answers[q.question] ? [[q.id, answers[q.question]]] : []);
+    await w.answer(machine, a.id, request, Object.fromEntries(byId));
+  }
+  function noteWaiting(a, t) {
+    const now = t.question ?? (t.status === "waiting" ? "permission" : undefined);
+    const before = waiting.get(a.id);
+    if (now === before)
+      return;
+    if (before && before !== "permission")
+      event(a, "PostToolUse", { type: "AskUserQuestion" });
+    if (!now)
+      return void waiting.delete(a.id);
+    waiting.set(a.id, now);
+    if (now === "permission")
+      return event(a, "Notification", { type: "permission_prompt", message: "wants a permission; answer it in T3" });
+    relay(a, now).catch((e) => {
+      if (waiting.get(a.id) === now)
+        waiting.delete(a.id);
+      deps.log("remote picker failed", a.name, e?.message ?? e);
+    });
+  }
+  async function takeVerdict(a) {
+    if (!a.role || !a.t3.run || a.t3.reported)
+      return;
+    const verdict = await w.result(a.t3.machine, a.id, a.t3.run);
+    if (!verdict)
+      return;
+    const late = w.now() - (worked.get(a.id) ?? a.startedAt) > LATE_MS;
+    await deps.reported(a, { ...verdict, late });
+    w.record(a.id, { reported: true });
+  }
+  async function lookAt(a) {
+    const t = await w.read(a.t3.machine, a.id);
+    if (!t)
+      return;
+    noteWaiting(a, t);
+    if (t.status === "busy" || t.status === "waiting")
+      return void worked.set(a.id, w.now());
+    await takeVerdict(a);
+    if (!t.turn || t.turn.id === a.t3.toldTurn)
+      return;
+    event(a, "Stop", { last: trimLast(t.turn.last) });
+    w.record(a.id, { toldTurn: t.turn.id });
+  }
+  const silent = new Set;
+  async function tryLook(a) {
+    try {
+      await lookAt(a);
+      silent.delete(a.id);
+    } catch (e) {
+      if (!silent.has(a.id))
+        deps.log("remote look", a.name, e?.message ?? e);
+      silent.add(a.id);
+    }
+  }
+  async function lookOnce() {
+    await Promise.all(openAgents(w.spawned()).map(tryLook));
+  }
+  let last = Promise.resolve();
+  return function look() {
+    last = last.then(lookOnce);
+    return last;
+  };
 }
 
 // src/sessions/spawn.ts
@@ -5248,6 +5688,23 @@ var t3Prompt = (prompt, role) => role ? prompt : `${prompt}
 ---
 How to end your turns, this one and every later one:
 ${TURN_REPORT}`;
+var VERDICT2 = {
+  type: "object",
+  properties: { verdict: { enum: ["pass", "fail", "fixed"] }, summary: { type: "string", minLength: 1 } },
+  required: ["verdict", "summary"],
+  additionalProperties: false
+};
+function verdictSchema(prompt, role) {
+  if (!role)
+    return;
+  if (!prompt.includes("--for-reporter"))
+    return VERDICT2;
+  return { ...VERDICT2, properties: { ...VERDICT2.properties, forReporter: { type: "string" } } };
+}
+var remotePrompt = (prompt, role) => role ? `${prompt}
+
+---
+You run on another machine than Remy, so \`remy report\` can't reach it: don't run it, whatever this prompt or a skill says. Hand in the same as this turn's result instead: \`verdict\` is pass, fail or fixed, \`summary\` what you would give --summary, and \`forReporter\`, if the result has it, what you would give --for-reporter.` : t3Prompt(prompt, role);
 function startBackground(s) {
   const cmd = ["claude", "--bg", "-n", s.name, "--permission-mode", s.mode ?? s.config.spawnPermissionMode];
   if (s.worktree)
@@ -5260,8 +5717,25 @@ function startBackground(s) {
   return { id: output.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1], output };
 }
 async function startInT3(s) {
-  checkT3Access(s.config, s.mode);
   const title = `${s.name} \xB7 ${s.label}`;
+  const { started, skipped } = await startOnMachine({
+    ...s,
+    title,
+    prompt: remotePrompt(s.prompt, s.role),
+    branch: worktreeBranch(s.label),
+    mode: s.mode ?? s.config.spawnPermissionMode,
+    result: verdictSchema(s.prompt, s.role)
+  }, s.config.t3 ?? {});
+  const why = skipped.length ? ` (${skipped.join("; ")})` : "";
+  if (!started) {
+    const here = await startHere(s, title);
+    return { ...here, output: `${here.output}${why && ` on this machine${why}`}` };
+  }
+  const { id, link, machine, run } = started;
+  return { id, t3: { title, link, machine, run }, output: `T3 thread ${id} on ${machine.label}${why}` };
+}
+async function startHere(s, title) {
+  checkT3Access(s.config, s.mode);
   const worktree = s.worktree ? { base: await worktreeBase(s.cwd), branch: worktreeBranch(s.label) } : undefined;
   const { model, effort, cwd: repo } = s;
   const thread = await startThread({ repo, title, prompt: t3Prompt(s.prompt, s.role), model, effort, worktree });
@@ -5279,7 +5753,8 @@ async function spawnAgent(opts) {
   let label = slug(`${basename2(cwd)}-${opts.task.split(/\s+/).slice(0, 4).join(" ")}`);
   const base = label;
   const inT3 = startsInT3(config);
-  const used = (l) => existsSync11(join10(cwd, ".claude", "worktrees", l)) || inT3 && hasBranch(cwd, worktreeBranch(l));
+  const remote = new Set(Object.values(readJson(PATHS.spawned, {})).map((x) => x.t3?.machine && x.label));
+  const used = (l) => existsSync11(join10(cwd, ".claude", "worktrees", l)) || inT3 && (hasBranch(cwd, worktreeBranch(l)) || remote.has(l));
   for (let i = 2;used(label); i++)
     label = `${base}-${i}`;
   const prompt = opts.prompt ?? config.spawnTemplate.replaceAll("{task}", opts.taskText ?? opts.task);
@@ -5297,12 +5772,13 @@ async function spawnAgent(opts) {
     slack: opts.slack,
     role: opts.role,
     pr: opts.pr,
+    step: opts.step,
     model,
     effort,
     t3
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link };
+  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link, machine: t3?.machine?.label };
 }
 
 // src/sessions/waiting-list.ts
@@ -5839,7 +6315,7 @@ async function request(name, args) {
   if (name === "picker")
     return pickers.relay(args);
   if (name === "call")
-    return callTool(String(args?.name), args?.arguments ?? {});
+    return callTool2(String(args?.name), args?.arguments ?? {});
   throw new Error(`unknown request: ${name}`);
 }
 function status() {
@@ -5863,7 +6339,7 @@ async function route(a) {
   a.thread = originThread(bridge, origin) ?? a.thread;
   return bridge;
 }
-async function callTool(name, a) {
+async function callTool2(name, a) {
   const bridge = await route(a);
   const rerouted = a.workspace && a.workspace !== bridge.workspace ? ` ("${a.workspace}" is off, so this went to "${bridge.workspace}")` : "";
   try {
@@ -6040,6 +6516,28 @@ var pickers = createPickers({
   log,
   graceMs: ATTENDED_GRACE_MS
 });
+var REMOTE_LOOK_MS = 1e4;
+var lookAtRemoteAgents = createRemoteAgents({
+  ask: pickers.relay,
+  reported: async ({ id, name, repo, pr, step, model, effort }, verdict) => {
+    if (!pr || !step)
+      return log("a verdict for no step from", name);
+    const session = await refOf(id, repo);
+    await emit([{ name: "session.reported", payload: { session, pr, step, model, effort, ...verdict } }]);
+  },
+  log
+});
+async function followRemoteAgents() {
+  for (;; ) {
+    await lookAtRemoteAgents();
+    await Bun.sleep(REMOTE_LOOK_MS);
+  }
+}
+async function warnOfLogin() {
+  const warning = config.t3?.machines?.length ? loginWarning() : undefined;
+  if (warning && !debounced("t3-login", 24 * 60 * 60000))
+    await bridgeFor().post(warning);
+}
 async function digest() {
   try {
     const { snapshot, changes: diffed, first } = await snapshotDiff(config);
@@ -6132,6 +6630,7 @@ async function observe() {
   observing = true;
   try {
     const next = await takeSnapshot(config);
+    await lookAtRemoteAgents();
     const prev = lastSnapshot;
     lastSnapshot = next;
     noteThreadSessions(next);
@@ -6164,11 +6663,13 @@ function newHost() {
         throw new Error(`no thread to post in for Slack task "${slackTask}"`);
       await bridge.post(p.text, { thread: p.thread });
     },
-    spawn: ({ slackTask, ...opts }) => {
+    spawn: async ({ slackTask, ...opts }) => {
       const task = slackTask ? findTask(slackTask) : undefined;
       if (slackTask && !task)
         log("no Slack task", slackTask, "for", opts.task);
-      return spawnAgent({ ...opts, ...task && spawnFromTask(task, opts) });
+      const agent = await spawnAgent({ ...opts, ...task && spawnFromTask(task, opts) });
+      log("spawned", agent.name, agent.output);
+      return agent;
     },
     close: async (name, opts) => {
       const s = lastSnapshot?.sessions.find((x) => x.name === name) ?? (await agents(0)).find((r) => r.name === name);
@@ -6240,6 +6741,10 @@ async function runDaemon() {
   tailEvents();
   await observe();
   setInterval(observe, Math.max(15, config.tickSeconds) * 1000);
+  followRemoteAgents();
+  const warn = () => warnOfLogin().catch((e) => log("T3 login warning", e?.message ?? e));
+  warn();
+  setInterval(warn, 60 * 60000);
   await digest();
   setInterval(digest, config.digestMinutes * 60000);
 }
@@ -6534,6 +7039,31 @@ async function post(args) {
 // src/sessions/resume.ts
 import { existsSync as existsSync13 } from "fs";
 import { homedir as homedir4 } from "os";
+
+// src/sessions/send.ts
+async function messageThread(id, text) {
+  const machine = threadAgent(readJson(PATHS.spawned, {}), id)?.t3?.machine;
+  if (!machine)
+    return sendToThread(id, text);
+  const asked = (await readRemoteThread(machine, id))?.question;
+  if (!asked)
+    return sendToRemoteThread(machine, id, text);
+  const questions = await readQuestions(machine, id, asked);
+  if (questions.length !== 1)
+    throw new Error("it asks several questions at once: answer them in its thread or in T3");
+  await answerQuestions(machine, id, asked, { [questions[0].id]: text });
+}
+var realWorld2 = { agents: () => listAgents(), send: messageThread };
+async function sendToAgent(name, text, w = realWorld2) {
+  const row = (await w.agents()).find((r) => r.name === name);
+  if (!row)
+    throw new Error(`no session "${name}"; \`remy status\` lists them`);
+  if (row.kind !== "t3")
+    throw new Error(`${name} doesn't run in T3; message it with Claude Code's SendMessage`);
+  await w.send(row.sessionId, text);
+}
+
+// src/sessions/resume.ts
 var STUCK_MS = 60 * 60000;
 var resumeCommand = (sessionId, prompt) => ["claude", "--bg", "--resume", sessionId, prompt];
 var resumeEnv = (env = process.env) => Object.fromEntries(Object.entries(agentEnv(env)).filter(([k]) => !k.startsWith("CMUX_")));
@@ -6630,9 +7160,9 @@ function checkThreadResumes(row) {
   if (row.status === "unreachable")
     throw new Error("T3 doesn't answer; start its server first");
 }
-var realWorld = {
+var realWorld3 = {
   run: runSync2,
-  sendToThread: (id, text) => sendToThread(id, text),
+  sendToThread: messageThread,
   agents: () => listAgents(true),
   spawned: () => readJson(PATHS.spawned, {}),
   sleep: (ms) => Bun.sleep(ms),
@@ -6640,7 +7170,7 @@ var realWorld = {
   stopTimeoutMs: 30000
 };
 async function resumeSession(name, why = "the user asked for it", world = {}) {
-  const w = { ...realWorld, ...world };
+  const w = { ...realWorld3, ...world };
   const run = w.run;
   const row = resumable(await w.agents(), w.spawned(), name);
   if (row.kind === "t3") {
@@ -6709,17 +7239,6 @@ async function resumeUnfinished(c) {
     if (r)
       console.log(import_picocolors.default.yellow(`! Couldn't tell ${workspace || "the workspace"} what was resumed: ${r}`));
   }
-}
-
-// src/sessions/send.ts
-var realWorld2 = { agents: () => listAgents(), send: (id, text) => sendToThread(id, text) };
-async function sendToAgent(name, text, w = realWorld2) {
-  const row = (await w.agents()).find((r) => r.name === name);
-  if (!row)
-    throw new Error(`no session "${name}"; \`remy status\` lists them`);
-  if (row.kind !== "t3")
-    throw new Error(`${name} doesn't run in T3; message it with Claude Code's SendMessage`);
-  await w.send(row.sessionId, text);
 }
 
 // src/cli/commands/send.ts
@@ -6805,6 +7324,8 @@ async function t3Checks(c) {
       hint: `T3 starts agents with no permission checks; allow it with "t3": { "fullAccess": true } in ${PATHS.config}`
     }
   ];
+  if (c.t3?.machines?.length)
+    rows.push(...await machineChecks(c.t3.machines, c.spawnPermissionMode));
   if (process.env.REMY_DIR)
     rows.push({
       label: "REMY_DIR in T3",
@@ -6812,6 +7333,33 @@ async function t3Checks(c) {
       optional: true,
       hint: "agents in T3 get the T3 server's environment: start it with the same REMY_DIR, or their hooks report to ~/.remy"
     });
+  return rows;
+}
+function machineHint(m, mode) {
+  if (!m)
+    return "not linked in T3, or under another name; `remy t3 machines` lists them";
+  if (!m.reachable)
+    return "doesn't answer now; agents start on the next machine";
+  if (mode && !allows(m.access, mode))
+    return `linked with ${m.access} access, but spawnPermissionMode needs ${mode}: link it again with that`;
+  return;
+}
+async function machineChecks(names, permissionMode) {
+  const row = (label, hint) => ({ label, ok: !hint, optional: true, hint });
+  const login = readLogin();
+  const problem = loginProblem(login);
+  if (problem)
+    return [row("T3 login", problem)];
+  const rows = [row("T3 login", loginEnding(login, Date.now()))];
+  const mode = runtimeMode(permissionMode);
+  if (!mode)
+    rows.push(row("agents on linked machines", `T3 has no permission mode "${permissionMode}" (spawnPermissionMode)`));
+  try {
+    const linked = await linkedMachines();
+    rows.push(...names.map((name) => row(`machine ${name}`, machineHint(machineNamed(linked, name), mode))));
+  } catch (e) {
+    rows.push(row("linked machines", e?.message ?? String(e)));
+  }
   return rows;
 }
 async function doctor() {
@@ -6992,6 +7540,139 @@ async function waitingList(args) {
 async function changes() {
   const { changes, first } = await snapshotDiff();
   console.log(first ? "Baseline stored; nothing to compare yet." : changes.length ? JSON.stringify(changes, null, 2) : "No changes.");
+}
+
+// src/cli/commands/t3.ts
+import { createInterface } from "readline/promises";
+
+// src/t3/login.ts
+import { createHash, randomBytes } from "crypto";
+var base64url = (b) => b.toString("base64url");
+async function json(r) {
+  const text = await r.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  if (!r.ok || !body)
+    throw new Error(body?.error_description ?? `T3 answered with HTTP ${r.status}`);
+  return body;
+}
+async function startLogin(url, redirectUri, send = fetch) {
+  const server = await json(await send(new URL("/.well-known/oauth-authorization-server", url)));
+  const client = await json(await send(server.registration_endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Remy",
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none"
+    })
+  }));
+  const verifier = base64url(randomBytes(48));
+  const state = base64url(randomBytes(16));
+  const approve = new URL(server.authorization_endpoint);
+  approve.search = new URLSearchParams({
+    response_type: "code",
+    client_id: client.client_id,
+    redirect_uri: redirectUri,
+    code_challenge: base64url(createHash("sha256").update(verifier).digest()),
+    code_challenge_method: "S256",
+    state,
+    resource: url
+  }).toString();
+  return {
+    approve: approve.toString(),
+    async finish(landed) {
+      const answer = new URL(landed).searchParams;
+      if (answer.get("state") !== state)
+        throw new Error("that address isn't from this sign-in; start again");
+      if (answer.get("error"))
+        throw new Error(`T3 didn't approve it: ${answer.get("error")}`);
+      const token = await json(await send(server.token_endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: answer.get("code") ?? "",
+          redirect_uri: redirectUri,
+          client_id: client.client_id,
+          code_verifier: verifier,
+          resource: url
+        })
+      }));
+      return { url, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000 };
+    }
+  };
+}
+
+// src/cli/commands/t3.ts
+async function t32(args) {
+  const { values, positionals } = parse(args, { url: { type: "string" } });
+  if (positionals[0] === "login")
+    return login(values.url);
+  if (positionals[0] === "machines")
+    return machines();
+  throw new Error(`usage: ${import_picocolors.default.cyan("remy t3 login [--url <mcp-url>] | remy t3 machines")}`);
+}
+async function mcpUrl() {
+  const r = await t3(["mcp", "url"]);
+  const url = r.out.match(/https?:\/\/\S+/)?.[0];
+  if (!r.ok || !url)
+    throw new Error(t3Error(r));
+  return url;
+}
+async function login(given) {
+  const url = given ?? await mcpUrl();
+  const landed = Promise.withResolvers();
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      if (new URL(req.url).pathname !== "/callback")
+        return new Response("Not found", { status: 404 });
+      landed.resolve(req.url);
+      return new Response("Remy has what it needs. You can close this page.");
+    }
+  });
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const { approve, finish } = await startLogin(url, `http://127.0.0.1:${server.port}/callback`);
+    console.log([
+      "Open this in a browser and approve it with Full access, or with the access your agents run in:",
+      "",
+      `  ${import_picocolors.default.cyan(approve)}`,
+      "",
+      import_picocolors.default.dim("T3 asks for a pairing code if that browser isn't signed in; `t3 auth pairing create` prints one."),
+      import_picocolors.default.dim("If the browser is on another computer, the last page won't load: paste its address here."),
+      ""
+    ].join(`
+`));
+    input.question("Address (or just wait): ").then((pasted) => pasted.trim() && landed.resolve(pasted.trim()), () => {});
+    const got = await finish(await landed.promise);
+    writeJson(PATHS.t3Login, got);
+    console.log(`
+${import_picocolors.default.green("\u2713")} Signed in until ${new Date(got.expiresAt).toISOString().slice(0, 10)}.`);
+  } finally {
+    input.close();
+    await server.stop(true);
+  }
+}
+async function machines() {
+  const linked = await linkedMachines();
+  if (!linked.length)
+    return console.log("No machine is linked. Link one in T3: Settings \u2192 Environments.");
+  const wanted = loadConfig().t3?.machines ?? [];
+  const lines = linked.map(async (m) => {
+    const short = m.reachable ? await shortOf(m.id).catch((e) => [String(e?.message ?? e)]) : [];
+    const state = !m.reachable ? "doesn't answer" : short.length ? `short of ${short.join(" and ")}` : "free";
+    const place = wanted.findIndex((name) => machineNamed([m], name));
+    return `${import_picocolors.default.bold(m.label)} \xB7 ${state} \xB7 ${m.access} \xB7 ${place < 0 ? "not in t3.machines" : `choice ${place + 1}`}`;
+  });
+  console.log((await Promise.all(lines)).join(`
+`));
 }
 
 // src/cli/commands/trace.ts
@@ -7194,6 +7875,7 @@ function buildTrace(want, w) {
       cwd,
       merged: s.merged ? true : undefined,
       link: s.t3?.link,
+      machine: s.t3?.machine?.label,
       reports: [],
       summary: t.summary
     };
@@ -7273,7 +7955,8 @@ function formatTrace(t, opts = {}) {
     out.push(import_picocolors.default.dim(`  session ${a.sessionId ?? "?"}`));
     if (a.link)
       out.push(import_picocolors.default.dim(`  T3 ${a.link}`));
-    out.push(import_picocolors.default.dim(`  transcript ${a.transcript ?? "not found (Claude Code may have cleaned it up)"}`));
+    const missing = a.machine ? `on ${a.machine}` : "not found (Claude Code may have cleaned it up)";
+    out.push(import_picocolors.default.dim(`  transcript ${a.transcript ?? missing}`));
     if (s) {
       out.push(`  requests ${s.requests} \xB7 prompts ${s.prompts}${s.models.length ? ` \xB7 ${s.models.join(", ")}` : ""}`, `  tokens in ${n(s.tokens.input)} \xB7 out ${n(s.tokens.output)} \xB7 cache read ${n(s.tokens.cacheRead)} \xB7 cache write ${n(s.tokens.cacheWrite)}`);
       if (Object.keys(s.tools).length)
@@ -7352,7 +8035,7 @@ async function runHook() {
     claude_session: thread && input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
-    last: trim(input.last_assistant_message, 3000, 1500),
+    last: trimLast(input.last_assistant_message),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode
   };
@@ -7401,11 +8084,6 @@ function answered(input) {
     return;
   return Object.entries(answers).map(([q, a]) => `${q} \u2192 ${a}`).join(`
 `);
-}
-function trim(s, n, end = 0) {
-  if (typeof s !== "string" || !s)
-    return;
-  return s.length > n + end ? `${s.slice(0, n)}\u2026${s.slice(s.length - end)}` : s;
 }
 
 // src/cli/setup.ts
@@ -9136,6 +9814,7 @@ var HELP = formatHelp("remy \u2014 a coordinator for your Claude Code sessions, 
     "Carry on an agent's own session in the background, stopping it first if it's stuck; keeps its history and worktree"
   ],
   ["send <name> <message\u2026>", "Message an agent that runs in T3 Code: its next turn, or the answer to its question"],
+  ["t3 login | t3 machines", "Sign Remy in to T3 Code, to start agents on linked machines; list those machines"],
   [
     "factory [--json] | factory start <pr> | factory retry <pr> | factory check [repo]",
     "Where each PR stands in its factory pipeline; start runs one no session of yours is on; retry runs a held step again; check validates a repo's .remy/factory.ts"
@@ -9157,6 +9836,7 @@ var COMMANDS = {
   spawn,
   resume: resume2,
   send: send2,
+  t3: t32,
   factory,
   report,
   trace,

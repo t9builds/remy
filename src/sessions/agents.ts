@@ -2,6 +2,8 @@
 import { readJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 import type { T3 } from "../t3/cli";
+import type { CallTool } from "../t3/mcp";
+import { readRemoteThread } from "../t3/remote-threads";
 import { listThreads, type Thread, threadError } from "../t3/threads";
 import { run } from "./run";
 import type { Spawned } from "./spawned";
@@ -23,6 +25,9 @@ export type AgentRow = {
   /** Where to open an agent in T3, and why its last turn failed there. */
   link?: string;
   error?: string;
+  /** The linked machine an agent in T3 runs on, and its branch there: that checkout isn't on this machine. */
+  machine?: string;
+  branch?: string;
   /** Claude Code's own id of the session inside an agent's thread, while its process lives. */
   claudeSession?: string;
 };
@@ -48,7 +53,7 @@ const openThreads = (spawned: Spawned) =>
  * missing row would mean they ended.
  */
 export async function threadRows(spawned: Spawned, t3?: T3): Promise<AgentRow[]> {
-  const agents = openThreads(spawned);
+  const agents = openThreads(spawned).filter((a) => !a.t3.machine);
   const byRepo = new Map(
     await Promise.all(
       [...new Set(agents.map((a) => a.repo))].map(
@@ -79,6 +84,34 @@ export async function threadRows(spawned: Spawned, t3?: T3): Promise<AgentRow[]>
   return (await Promise.all(rows)).flat();
 }
 
+/** `threadRows` for the agents on linked machines. `cwd` is the repo's checkout here, which decides the workspace. */
+export async function remoteRows(spawned: Spawned, call?: CallTool): Promise<AgentRow[]> {
+  const rows = openThreads(spawned).map(async (a): Promise<AgentRow[]> => {
+    const machine = a.t3.machine;
+    if (!machine) return [];
+    const { thread, silent } = await readRemoteThread(machine, a.id, call).then(
+      (thread) => ({ thread, silent: false }),
+      () => ({ thread: undefined, silent: true }),
+    );
+    if (!thread && !silent) return [];
+    return [
+      {
+        sessionId: a.id,
+        name: a.name,
+        kind: "t3",
+        status: thread?.status ?? "unreachable",
+        cwd: a.repo,
+        startedAt: a.startedAt,
+        link: a.t3.link,
+        error: thread?.error,
+        machine: machine.label,
+        branch: thread?.branch,
+      },
+    ];
+  });
+  return (await Promise.all(rows)).flat();
+}
+
 /**
  * Whether a session Claude Code lists is the one inside an agent's thread: T3 runs Claude Code, whose own list has it
  * under the thread's title for as long as its process lives.
@@ -100,6 +133,10 @@ export function joinRows(claude: AgentRow[], threads: AgentRow[], spawned: Spawn
 /** Every session, Remy's agents in T3 included. */
 export async function listAgents(all = false): Promise<AgentRow[]> {
   const spawned = readJson<Spawned>(PATHS.spawned, {});
-  const [claude, threads] = await Promise.all([listClaudeSessions(all), threadRows(spawned)]);
-  return joinRows(claude, threads, spawned);
+  const [claude, threads, remote] = await Promise.all([
+    listClaudeSessions(all),
+    threadRows(spawned),
+    remoteRows(spawned),
+  ]);
+  return joinRows(claude, [...threads, ...remote], spawned);
 }

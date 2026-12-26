@@ -25,6 +25,7 @@ Some agents run as threads in T3 Code. `remy status` marks them `T3`, `remy stat
 - Message them with `remy send <name> "<text>"`, never `SendMessage`, which misses an agent whose process T3 has ended. It is the agent's next turn, or the answer to what it asks. Its reply is posted in its own thread, so don't wait for it.
 - `claude logs` and `claude attach` don't know them. Give the user the T3 link instead: there they see everything the agent does and can step in.
 - `failed` means the last turn broke off with an error; `remy resume <name>` has it carry on. `unreachable` means T3 didn't answer, so say that rather than that the agent stopped.
+- `T3 on <machine>` means the agent runs on another machine. Its folder, transcript and processes aren't here, so don't look for them; its branch and PR are in `remy status`. If it is `unreachable`, that machine is probably asleep, and the agent carries on when it wakes up.
 
 ## The waiting-on-you list
 

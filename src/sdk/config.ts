@@ -109,10 +109,15 @@ export type T3Settings = {
   /** Default true: the block's presence turns it on. */
   enabled?: boolean;
   /**
-   * Has to be true. T3's command starts every thread with full access and has no option for less, so
-   * `spawnPermissionMode` doesn't apply; saying so here keeps that from happening unnoticed.
+   * Has to be true. T3's command starts every thread on this machine with full access and has no option for less, so
+   * `spawnPermissionMode` doesn't apply here; saying so keeps that from happening unnoticed. It does on `machines`.
    */
   fullAccess: boolean;
+  /**
+   * Machines linked to this one in T3, by the name T3 shows, most preferred first. An agent starts on the first that
+   * answers, isn't short of memory, CPU or disk and has the repo, else on this one. Needs `remy t3 login` (ADR-0026).
+   */
+  machines?: string[];
 };
 
 export type Config = {

@@ -26,6 +26,8 @@ type TraceAgent = {
   merged?: boolean;
   /** Where to open it in T3, for an agent that runs there. */
   link?: string;
+  /** The linked machine it runs on, which has its transcript. */
+  machine?: string;
   /** The PR's factory run is waiting on this agent's step: it has no report yet because it is still working. */
   working?: boolean;
   /** What it reported with `remy report`. */
@@ -109,6 +111,7 @@ export function buildTrace(want: string, w: TraceWorld): Trace {
       cwd,
       merged: s.merged ? true : undefined,
       link: s.t3?.link,
+      machine: s.t3?.machine?.label,
       reports: [],
       summary: t.summary,
     };
@@ -213,7 +216,8 @@ export function formatTrace(t: Trace, opts: { calls?: boolean } = {}) {
     );
     out.push(pc.dim(`  session ${a.sessionId ?? "?"}`));
     if (a.link) out.push(pc.dim(`  T3 ${a.link}`));
-    out.push(pc.dim(`  transcript ${a.transcript ?? "not found (Claude Code may have cleaned it up)"}`));
+    const missing = a.machine ? `on ${a.machine}` : "not found (Claude Code may have cleaned it up)";
+    out.push(pc.dim(`  transcript ${a.transcript ?? missing}`));
     if (s) {
       out.push(
         `  requests ${s.requests} · prompts ${s.prompts}${s.models.length ? ` · ${s.models.join(", ")}` : ""}`,

@@ -66,6 +66,7 @@ function threadWorld(o: { running?: boolean; pid?: boolean; clean?: boolean } = 
   const did: string[] = [];
   let running = o.running;
   const w: ThreadWorld = {
+    settleRemote: async (machine, id) => void did.push(`settle ${id} on ${machine.label}`),
     settle: async (id) => {
       if (running) throw new Error(`Thread ${id} is still running. Stop it before settling.`);
       did.push(`settle ${id}`);
@@ -89,6 +90,16 @@ test("closing an agent in T3 settles its thread and removes its worktree", async
   expect(cleanup).toBe("thread settled in T3, worktree removed");
   expect(spawned.basil!.closed).toBeNumber();
   expect(closedAsMerged(spawned, "mcp:1")).toBeTrue();
+});
+
+test("closing one on a linked machine settles it there and leaves its worktree to that machine", async () => {
+  const spawned = inT3();
+  spawned.basil!.t3 = { title: "basil · r-fix", machine: { id: "env-1", label: "Laptop" } };
+  const { did, w } = threadWorld({ running: true });
+  const cleanup = await closeAndRecord(spawned, { name: "basil", sessionId: "mcp:1" }, pr, never, w);
+  expect(did).toEqual(["settle mcp:1 on Laptop"]);
+  expect(cleanup).toBe("thread settled in T3 on Laptop");
+  expect(spawned.basil!.closed).toBeNumber();
 });
 
 test("a running one is interrupted first; one that can't be stays open and on the list", async () => {

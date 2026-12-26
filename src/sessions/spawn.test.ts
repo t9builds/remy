@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { checkT3Access, remyDirArgs, startsInT3, TURN_REPORT, t3Prompt, turnReportArgs } from "./spawn";
+import {
+  checkT3Access,
+  remotePrompt,
+  remyDirArgs,
+  startsInT3,
+  TURN_REPORT,
+  t3Prompt,
+  turnReportArgs,
+  verdictSchema,
+} from "./spawn";
 import { questionOf } from "./waiting-list";
 
 test("an agent gets the REMY_DIR of the Remy that starts it, through its settings", () => {
@@ -39,4 +48,14 @@ test("in T3 the turn report ends the first message; a factory step agent gets it
   expect(t3Prompt("/remy:implement fix it", undefined)).toStartWith("/remy:implement fix it\n\n---\n");
   expect(t3Prompt("fix it", undefined)).toEndWith(TURN_REPORT);
   expect(t3Prompt("check it", "factory")).toBe("check it");
+});
+
+test("on another machine a factory step agent hands in its verdict as the result, not with `remy report`", () => {
+  expect(remotePrompt("check it", "factory")).toStartWith("check it\n\n---\n");
+  expect(remotePrompt("check it", "factory")).toContain("don't run it");
+  expect(remotePrompt("fix it", undefined)).toBe(t3Prompt("fix it", undefined));
+  expect(verdictSchema("fix it", undefined)).toBeUndefined();
+  const fields = (prompt: string) => Object.keys(verdictSchema(prompt, "factory")!.properties);
+  expect(fields("run remy report review")).toEqual(["verdict", "summary"]);
+  expect(fields('add --for-reporter "…"')).toEqual(["verdict", "summary", "forReporter"]);
 });

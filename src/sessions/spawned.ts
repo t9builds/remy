@@ -1,9 +1,24 @@
 /** ~/.remy/spawned.json: the agents `remy spawn` started, what for, and which of them Remy closed because their PR merged. */
 import { sep } from "node:path";
 import type { Effort } from "../sdk/factory";
+import type { Machine } from "../t3/machines";
 
 /** How a merged agent was closed (close.ts). */
 type Merged = { at: number; pr: string; number: number; cleanup: string };
+
+type T3Thread = {
+  title: string;
+  link?: string;
+  /** The worktree T3 made for it, on this machine. */
+  cwd?: string;
+  /** The linked machine it runs on, whose hooks don't reach this one: daemon/remote-agents.ts follows it instead. */
+  machine?: Machine;
+  /** A remote agent's first turn, which returns its verdict when it works on a factory step. */
+  run?: string;
+  /** The last of its turns Remy has told about, and whether it has taken its verdict. */
+  toldTurn?: string;
+  reported?: boolean;
+};
 
 export type Spawned = Record<
   string,
@@ -22,11 +37,12 @@ export type Spawned = Record<
     /** An agent the factory started for a pipeline step, and the PR it is for. */
     role?: string;
     pr?: string;
+    step?: string;
     /** What it was started on (`claude --model`, `--effort`), from its step's `models`. */
     model?: string;
     effort?: Effort;
-    /** An agent that runs as a T3 Code thread: `id` is then the thread's. `cwd`: the worktree T3 made for it. */
-    t3?: { title: string; link?: string; cwd?: string };
+    /** An agent that runs as a T3 Code thread: `id` is then the thread's. */
+    t3?: T3Thread;
     /** When Remy closed an agent in T3, whose thread stays there: it isn't listed again. */
     closed?: number;
     /** Set when its PR merged and remy closed the session (close.ts); such sessions are left out of snapshots. */

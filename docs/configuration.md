@@ -9,7 +9,7 @@ Remy reads `~/.remy/config.json`, which `remy setup` writes. If it has a syntax 
 | `spawnTemplate` | `/remy:implement {task}` | Prompt for spawned agents, e.g. `/start-feature {task}` |
 | `spawnPermissionMode` | `auto` | Permission mode for spawned agents |
 | `spawnWorktree` | `true` | Give each spawned agent its own worktree |
-| `t3` | | Start agents as [T3 Code threads](t3.md) instead of `claude --bg`: `{ "fullAccess": true }` |
+| `t3` | | Start agents as [T3 Code threads](t3.md) instead of `claude --bg`: `{ "fullAccess": true }`. `machines` lists linked machines to start them on first |
 | `digestMinutes` | `15` | Minutes between notices of merged PRs and ended sessions |
 | `coordinatorName` | `remy` | Session name of the coordinator |
 | `coordinatorCompactPct` | `50` | Context-window percentage (1–100) at which the coordinator compacts; `0` keeps Claude Code's default, and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` set in your shell wins |

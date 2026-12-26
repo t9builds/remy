@@ -377,6 +377,18 @@ describe("the ADR-0004 pipeline", () => {
     expect(w.spawned).toHaveLength(2);
   });
 
+  test("a pass that names no commit, as a late one from another machine, is checked again before the merge", async () => {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    w.report("pass");
+    w.reports.at(-1)!.head = undefined;
+    await go(run, env);
+    expect(w.merges).toEqual([]);
+    expect(at(run)).toBe("agent:agent review");
+    expect(w.spawned).toHaveLength(2);
+  });
+
   test("a gate holds what it must not let through", async () => {
     const { w, env } = world();
     const run = newRun();

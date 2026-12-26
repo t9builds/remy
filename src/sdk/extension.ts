@@ -43,6 +43,8 @@ export type SpawnResult = {
   effort?: Effort;
   /** Where to open the agent in T3 Code, when it runs there (`t3` in the config). */
   link?: string;
+  /** The linked machine it runs on, by its name in T3; unset for this one. */
+  machine?: string;
 };
 
 /** A Claude Code session as extensions see it. */
@@ -87,6 +89,19 @@ export type Events = {
    * with an error, which `last` then is (agents in T3 only).
    */
   "session.stopped": { session: SessionRef; last?: string; question?: string; failed?: boolean };
+  /** An agent with a `role` on another machine, where `remy report` doesn't reach Remy, handed in its step's verdict. */
+  "session.reported": {
+    session: SessionRef;
+    pr: string;
+    step: string;
+    verdict: "pass" | "fail" | "fixed";
+    summary: string;
+    forReporter?: string;
+    model?: string;
+    effort?: Effort;
+    /** The machine was out of reach when the agent finished, so its PR may have got commits since. */
+    late?: boolean;
+  };
   /** A session is gone. `merged`: Remy closed it because its PR merged. */
   "session.ended": { session: SessionRef; reason?: string; merged?: boolean };
   /** A session's branch got a PR. */

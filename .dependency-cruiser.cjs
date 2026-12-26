@@ -78,8 +78,9 @@ module.exports = {
     {
       name: "t3-behind-sessions",
       severity: "error",
-      comment: "T3 is optional: only sessions/ reaches it, and `remy doctor`, which checks it.",
-      from: { path: "^src/", pathNot: ["^src/(t3|sessions)/", "^src/cli/doctor\\.ts$"] },
+      comment:
+        "T3 is optional: only sessions/ reaches it, `remy t3`, which signs in to it, and `remy doctor`, which checks it.",
+      from: { path: "^src/", pathNot: ["^src/(t3|sessions)/", "^src/cli/(doctor|commands/t3)\\.ts$"] },
       to: { path: "^src/t3/" },
     },
     {

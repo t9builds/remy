@@ -9,6 +9,7 @@ import { send } from "./cli/commands/send";
 import { spawn } from "./cli/commands/spawn";
 import { start } from "./cli/commands/start";
 import { changes, status, waitingList } from "./cli/commands/status";
+import { t3 } from "./cli/commands/t3";
 import { trace } from "./cli/commands/trace";
 import { doctor } from "./cli/doctor";
 import { runHook } from "./cli/hook";
@@ -32,6 +33,7 @@ const HELP = formatHelp("remy — a coordinator for your Claude Code sessions, i
     "Carry on an agent's own session in the background, stopping it first if it's stuck; keeps its history and worktree",
   ],
   ["send <name> <message…>", "Message an agent that runs in T3 Code: its next turn, or the answer to its question"],
+  ["t3 login | t3 machines", "Sign Remy in to T3 Code, to start agents on linked machines; list those machines"],
   [
     "factory [--json] | factory start <pr> | factory retry <pr> | factory check [repo]",
     "Where each PR stands in its factory pipeline; start runs one no session of yours is on; retry runs a held step again; check validates a repo's .remy/factory.ts",
@@ -54,6 +56,7 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
   spawn,
   resume,
   send,
+  t3,
   factory,
   report,
   trace,

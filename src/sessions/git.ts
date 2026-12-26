@@ -42,9 +42,12 @@ export const hasBranch = (cwd: string, name: string) =>
 
 const FETCH_TIMEOUT_MS = 30_000;
 
+/** The origin's default branch, as `origin/main`. */
+export const originHead = (cwd: string) => run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd);
+
 /** What a new worktree starts from, as with `claude -w`: the origin's default branch as it is now, else this commit. */
 export async function worktreeBase(cwd: string) {
-  const head = await run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], cwd);
+  const head = await originHead(cwd);
   if (!head) return "HEAD";
   // Offline, the last fetched state will do.
   await run(["git", "fetch", "origin", head.replace(/^origin\//, "")], cwd, FETCH_TIMEOUT_MS);

@@ -21,6 +21,15 @@ export type RemyEvent = {
   permission_mode?: string;
 };
 
+/** The first `n` characters, and the last `end`. */
+export function trim(s: unknown, n: number, end = 0): string | undefined {
+  if (typeof s !== "string" || !s) return undefined;
+  return s.length > n + end ? `${s.slice(0, n)}…${s.slice(s.length - end)}` : s;
+}
+
+/** A turn's last message, as events keep it: a question comes at its end. */
+export const trimLast = (s: unknown) => trim(s, 3000, 1500);
+
 /** More than `KEEP_LINES` of the longest lines (about 5 KB, cli/hook.ts), or every append would cut the file again. */
 const MAX_BYTES = 10 * 1024 * 1024;
 const KEEP_LINES = 2000;
