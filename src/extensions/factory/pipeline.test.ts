@@ -1472,3 +1472,247 @@ describe("agents a run lets go of", () => {
     expect(w.closed.filter((n) => n === "agent1")).toEqual(["agent1"]);
   });
 });
+
+describe("a verdict that lands after the run stopped waiting for it", () => {
+  /** The review agent past its 60 minutes, so the run holds it. */
+  async function timedOut() {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    w.t += 61 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("review (agent1) has worked for over 60 min without reporting");
+    return { w, env, run };
+  }
+
+  test("a late pass after a timeout is taken and the run goes on", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass", "looks good");
+    await go(run, env);
+    expect(run.reports.map((r) => r.verdict)).toEqual(["pass"]);
+    expect(run.step).toBeGreaterThan(0);
+    expect(run.reason).toBeUndefined();
+    expect(w.notices[0]).toContain("review passed");
+    expect(w.closed).toContain("agent1");
+    expect(w.spawned).toHaveLength(1);
+  });
+
+  test("a late fixed after the agent stopped waits for the fix like one in time", async () => {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    w.status.set("agent1", "idle");
+    w.t += 4 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("review (agent1) stopped without reporting");
+    // The agent pushed its fixes, then reported them on the new head.
+    w.pr = { ...w.pr, head: "bbb", ci: "pending" };
+    w.report("fixed", "renamed it");
+    await go(run, env);
+    expect(at(run)).toBe("awaiting-fix:agent review");
+    expect(run.round).toBe(2);
+    expect(w.closed).toContain("agent1");
+  });
+
+  test("a late fail goes to the fixer", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    expect(run.stage).toBe("fixing");
+    expect(w.spawned.map((s) => s.step)).toEqual(["review", "fix"]);
+  });
+
+  test("a late fail on a step that holds on failure holds it for the failure", async () => {
+    const f = defineFactory({ steps: [agent("review", { skill: "/review", onFail: "hold" }), action("merge")] });
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env, f);
+    w.t += 61 * 60_000;
+    await go(run, env, f);
+    w.report("fail", "the login breaks");
+    await go(run, env, f);
+    expect(run.stage).toBe("held");
+    expect(run.reason).toBe("review: the login breaks");
+    expect(w.closed).toContain("agent1");
+  });
+
+  test("a report from before the agent started is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.reports.push({ pr: URL, at: run.agent!.startedAt - 1, step: "review", verdict: "pass", head: "aaa" });
+    w.t += 1000;
+    await go(run, env);
+    expect(run.stage).toBe("held");
+    expect(run.reports).toEqual([]);
+  });
+
+  test("a late pass on another commit than the run's or the PR's is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.t += 1000;
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "pass", head: "old" });
+    await go(run, env);
+    expect(run.stage).toBe("held");
+  });
+
+  test("a late pass on commits pushed since the agent started is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.pr = { ...w.pr, head: "bbb" };
+    w.report("pass");
+    await go(run, env);
+    expect(run.stage).toBe("held");
+    expect(w.merges).toEqual([]);
+    expect(w.notices).toEqual([]);
+  });
+
+  test("a late fail on a head the agent pushed goes to the fixer", async () => {
+    const { w, env, run } = await timedOut();
+    w.pr = { ...w.pr, head: "bbb" };
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    expect(run.stage).toBe("fixing");
+    expect(w.spawned.map((s) => s.step)).toEqual(["review", "fix"]);
+  });
+
+  test("a late fixed followed by another push is taken, and the newest head is reviewed", async () => {
+    const { w, env, run } = await timedOut();
+    w.pr = { ...w.pr, head: "bbb" };
+    w.report("fixed", "renamed it");
+    w.pr = { ...w.pr, head: "ccc", ci: "pending" };
+    await go(run, env);
+    expect(at(run)).toBe("awaiting-fix:agent review");
+    w.pr = { ...w.pr, ci: "pass" };
+    await go(run, env);
+    expect(at(run)).toBe("agent:agent review");
+    expect(run.head).toBe("ccc");
+    expect(w.merges).toEqual([]);
+  });
+
+  test("without until-clean, a late fixed vouches for the head it names, someone's push included, as in time", async () => {
+    const f = defineFactory({ steps: [agent("review", { skill: "/review" }), gate("merge"), action("merge")] });
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env, f);
+    w.t += 61 * 60_000;
+    await go(run, env, f);
+    expect(run.reason).toBe("review (agent1) has worked for over 60 min without reporting");
+    // Someone pushes while the agent works, so its report names their commit.
+    w.pr = { ...w.pr, head: "ccc" };
+    w.report("fixed", "renamed it");
+    await go(run, env, f);
+    expect(w.merges).toEqual(["ccc squash"]);
+    expect(w.spawned).toHaveLength(1);
+  });
+
+  test("a late pass on the run's commit is taken after the PR moved on, and the new head is reviewed", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass");
+    w.pr = { ...w.pr, head: "bbb" };
+    await go(run, env);
+    expect(run.reports.map((r) => r.head)).toEqual(["aaa"]);
+    expect(at(run)).toBe("agent:agent review");
+    expect(run.head).toBe("bbb");
+    expect(w.merges).toEqual([]);
+  });
+
+  test("a late report without a head is taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.t += 1000;
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "pass" });
+    await go(run, env);
+    expect(run.reports.map((r) => r.verdict)).toEqual(["pass"]);
+  });
+
+  test("a late pass on the run's commit is taken when the PR can't be looked up", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass");
+    await go(run, { ...env, pr: async () => undefined });
+    expect(run.reports.map((r) => r.verdict)).toEqual(["pass"]);
+  });
+
+  test("a late fail on a PR closed meanwhile is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.pr = { ...w.pr, state: "CLOSED" };
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    expect(run.stage).toBe("held");
+    expect(w.notices).toEqual([]);
+  });
+
+  test("a late fail on a PR merged by hand is not taken in a pipeline without a merge step", async () => {
+    const f = defineFactory({ steps: [agent("review", { skill: "/review" }), action("notify")] });
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env, f);
+    w.t += 61 * 60_000;
+    await go(run, env, f);
+    w.pr = { ...w.pr, state: "MERGED", mergeSha: "mmm" };
+    w.report("fail", "the login breaks");
+    await go(run, env, f);
+    expect(run.stage).toBe("held");
+    expect(w.notices).toEqual([]);
+  });
+
+  test("a merge by hand wins over a late fail, and a later step's late pass is taken after it", async () => {
+    const { w, env, run } = await timedOut();
+    // Merged with a commit the run never saw, so its head stays behind the PR's.
+    w.pr = { ...w.pr, head: "bbb", state: "MERGED", mergeSha: "mmm" };
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "fail", head: "aaa" });
+    await go(run, env);
+    expect(at(run)).toBe("running:wait deploy");
+    expect(w.notices).toEqual([]);
+
+    w.builds.set("mmm:cloudbuild", { status: "success" });
+    await go(run, env);
+    w.t += 61 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("verify-dev (agent2) has worked for over 60 min without reporting");
+    w.report("pass");
+    await go(run, env);
+    expect(at(run)).toBe("agent:agent release-check");
+  });
+
+  test("a run held on its fixer's timeout is not moved by a report on the current step", async () => {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    w.t += 61 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("fix (agent2) has worked for over 60 min without reporting");
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "pass", head: "aaa" });
+    await go(run, env);
+    expect(run.stage).toBe("held");
+  });
+
+  test("a report on another step is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.t += 1000;
+    w.reports.push({ pr: URL, at: w.t, step: "verify-dev", verdict: "pass", head: "aaa" });
+    await go(run, env);
+    expect(run.stage).toBe("held");
+  });
+
+  test.each(["CI fails: build", "review (agent1) needs your call"])(
+    "a run held for another reason is not moved by a report: %s",
+    async (reason) => {
+      const { w, env } = world();
+      const run = newRun();
+      await go(run, env);
+      Object.assign(run, { stage: "held", since: w.t, reason });
+      w.report("pass");
+      await go(run, env);
+      expect(run.stage).toBe("held");
+      expect(run.reports).toEqual([]);
+    },
+  );
+
+  test("a retry still wins over a late verdict", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass");
+    w.reports.push({ pr: URL, at: w.t, step: "", kind: "retry" });
+    await go(run, env);
+    expect(at(run)).toBe("agent:agent review");
+    expect(w.spawned.map((s) => s.name)).toEqual(["agent1", "agent2"]);
+    expect(run.reports).toEqual([]);
+  });
+});
