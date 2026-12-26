@@ -63,6 +63,7 @@ export type Off = { workspace: string; messenger: MessengerKind; reason: string 
 /**
  * Messengers for the workspaces whose apps pass their checks. An app that fails is off, so one broken app (say a
  * Slack app still waiting for approval) doesn't stop the rest; a workspace with both apps keeps the one that works.
+ * An app that couldn't be reached opens too: its bridge keeps trying until it can.
  */
 export async function openWorkspaces(workspaces: Workspace[], sink: Sink, opts: Opts) {
   const bridges = new Map<string, Messenger>();
@@ -72,7 +73,7 @@ export async function openWorkspaces(workspaces: Workspace[], sink: Sink, opts: 
       const checks = await checkWorkspace(ws);
       const working: MessengerKind[] = [];
       for (const k of messengersOf(ws)) {
-        const problems = blocking(checks.filter((c) => c.messenger === k));
+        const problems = blocking(checks.filter((c) => c.messenger === k && !c.transient));
         if (problems.length)
           off.push({
             workspace: ws.name,

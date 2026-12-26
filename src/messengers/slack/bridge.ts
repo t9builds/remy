@@ -22,7 +22,7 @@ import {
   permissionText,
   type Sink,
 } from "../messenger";
-import { fromUser, Slack, SlackError, type SlackMessage, socketMode } from "./client";
+import { fromUser, isTransient, Slack, SlackError, type SlackMessage, socketMode } from "./client";
 import { formatTranscript, requestText, type SlackTask, taskEvent, taskId } from "./task";
 import { ChannelWatcher, type Trigger, type WatchState } from "./watch";
 
@@ -254,16 +254,24 @@ export class SlackBridge implements Messenger {
   private botUserId = "";
   private watcher?: ChannelWatcher;
 
+  /** The bot's user and scopes, asked for until Slack answers; undefined when it refuses the token. */
+  private async whoami() {
+    for (;;) {
+      try {
+        return await this.slack.whoami();
+      } catch (e: any) {
+        this.log("auth.test failed", e?.message ?? e);
+        if (!isTransient(e)) return undefined;
+      }
+      await Bun.sleep(30_000);
+    }
+  }
+
   /** Every 15 s: task threads waiting for an answer. Every 45 s: all channels, reactions and every task thread. */
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 17); don't add to it
   private async startWatching() {
-    let me: { userId: string; scopes: string[] };
-    try {
-      me = await this.slack.whoami();
-    } catch (e: any) {
-      this.log("auth.test failed", e?.message ?? e);
-      return;
-    }
+    const me = await this.whoami();
+    if (!me) return;
     this.botUserId = me.userId;
     const missing = ["channels:read", "groups:read", "channels:history", "groups:history"].filter(
       (s) => !me.scopes.includes(s),
@@ -425,8 +433,11 @@ export async function slackChecks(workspace: string, settings: SlackSettings): P
   const token = readToken(workspace, "slack-bot");
   out.push({ label: "Slack bot token", ok: !!token, hint: fix });
   if (token) {
-    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e) }));
-    if ("error" in who) out.push({ label: "Slack bot token works", ok: false, hint: who.error });
+    const who = await new Slack(token)
+      .whoami()
+      .catch((e) => ({ error: String(e?.message ?? e), transient: isTransient(e) }));
+    if ("error" in who)
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, transient: who.transient });
     else {
       const lacks = (want: string[]) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);

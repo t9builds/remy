@@ -3443,14 +3443,22 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
   }
   botUserId = "";
   watcher;
-  async startWatching() {
-    let me;
-    try {
-      me = await this.slack.whoami();
-    } catch (e) {
-      this.log("auth.test failed", e?.message ?? e);
-      return;
+  async whoami() {
+    for (;; ) {
+      try {
+        return await this.slack.whoami();
+      } catch (e) {
+        this.log("auth.test failed", e?.message ?? e);
+        if (!isTransient(e))
+          return;
+      }
+      await Bun.sleep(30000);
     }
+  }
+  async startWatching() {
+    const me = await this.whoami();
+    if (!me)
+      return;
     this.botUserId = me.userId;
     const missing = ["channels:read", "groups:read", "channels:history", "groups:history"].filter((s) => !me.scopes.includes(s));
     if (missing.length === 4)
@@ -3587,9 +3595,9 @@ async function slackChecks(workspace, settings) {
   const token = readToken(workspace, "slack-bot");
   out.push({ label: "Slack bot token", ok: !!token, hint: fix });
   if (token) {
-    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e) }));
+    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e), transient: isTransient(e) }));
     if ("error" in who)
-      out.push({ label: "Slack bot token works", ok: false, hint: who.error });
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, transient: who.transient });
     else {
       const lacks = (want) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);
@@ -3986,7 +3994,7 @@ async function openWorkspaces(workspaces, sink, opts) {
     const checks = await checkWorkspace(ws);
     const working = [];
     for (const k of messengersOf(ws)) {
-      const problems = blocking(checks.filter((c) => c.messenger === k));
+      const problems = blocking(checks.filter((c) => c.messenger === k && !c.transient));
       if (problems.length)
         off.push({
           workspace: ws.name,
