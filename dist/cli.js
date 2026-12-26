@@ -4310,7 +4310,7 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 }
 
 // src/sessions/events.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
 var MAX_BYTES = 5 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
@@ -4325,9 +4325,11 @@ function rotate() {
       return;
     const lines = readFileSync4(PATHS.events, "utf8").trimEnd().split(`
 `);
-    writeFileSync3(PATHS.events, `${lines.slice(-KEEP_LINES).join(`
+    const tmp = `${PATHS.events}.${process.pid}.tmp`;
+    writeFileSync3(tmp, `${lines.slice(-KEEP_LINES).join(`
 `)}
 `, { mode: 384 });
+    renameSync2(tmp, PATHS.events);
   } catch {}
 }
 function readEvents() {
@@ -5197,35 +5199,41 @@ var originThread = (bridge, origin) => origin && bridge.workspace === origin.wor
 var agentUpdatesPostsIt = (e, s, agentUpdatesOn) => e.event === "Stop" && !!s.spawned && !s.role && agentUpdatesOn;
 
 // src/daemon/tail.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, statSync as statSync8 } from "fs";
+import { readFileSync as readFileSync5, statSync as statSync8 } from "fs";
 function tailLines(path, onLine, everyMs = 2000) {
+  let seenSize = 0;
   let offset = 0;
-  try {
-    offset = statSync8(path).size;
-  } catch {}
-  let partial = "";
-  return setInterval(() => {
-    let size = 0;
+  let last = Buffer.alloc(0);
+  const fresh = () => {
+    let data;
     try {
-      size = statSync8(path).size;
+      const { size } = statSync8(path);
+      if (size === seenSize)
+        return [];
+      data = readFileSync5(path);
+      seenSize = size;
     } catch {
-      return;
+      return [];
     }
-    if (size < offset)
-      offset = 0;
-    if (size === offset)
-      return;
-    const fd = openSync2(path, "r");
-    const buf = Buffer.alloc(size - offset);
-    readSync2(fd, buf, 0, buf.length, offset);
-    closeSync2(fd);
-    offset = size;
-    const lines = (partial + buf.toString("utf8")).split(`
-`);
-    partial = lines.pop() ?? "";
-    for (const l of lines)
-      if (l)
-        onLine(l);
+    if (!data.subarray(Math.max(0, offset - last.length), offset).equals(last)) {
+      const at = data.lastIndexOf(last);
+      offset = at === -1 ? 0 : at + last.length;
+    }
+    const end = data.lastIndexOf(`
+`) + 1;
+    if (end <= offset)
+      return [];
+    const lines = data.toString("utf8", offset, end).split(`
+`).filter(Boolean);
+    offset = end;
+    last = Buffer.from(data.subarray(data.subarray(0, end - 1).lastIndexOf(`
+`) + 1, end));
+    return lines;
+  };
+  fresh();
+  return setInterval(() => {
+    for (const l of fresh())
+      onLine(l);
   }, everyMs);
 }
 
@@ -6153,7 +6161,7 @@ async function spawn(args) {
 
 // src/cli/commands/start.ts
 import { spawn as spawn2 } from "child_process";
-import { openSync as openSync3 } from "fs";
+import { openSync as openSync2 } from "fs";
 import { homedir as homedir4 } from "os";
 import { join as join12 } from "path";
 
@@ -6323,7 +6331,7 @@ async function ensureDaemon(cwd) {
     for (const until = Date.now() + 5000;Date.now() < until && await daemonStatus(); )
       await Bun.sleep(100);
   }
-  const out = openSync3(PATHS.log, "a");
+  const out = openSync2(PATHS.log, "a");
   const env = { ...process.env, REMY_DAEMON_SERVICE: "0" };
   spawn2(process.execPath, [join12(PLUGIN_ROOT, "dist", "cli.js"), "daemon"], {
     cwd,
@@ -6370,7 +6378,7 @@ import { existsSync as existsSync13 } from "fs";
 import { join as join14 } from "path";
 
 // src/sessions/transcript.ts
-import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync2, readFileSync as readFileSync6 } from "fs";
 import { homedir as homedir5 } from "os";
 import { join as join13 } from "path";
 var projectDirOf = (cwd, claudeDir = claudeHome()) => join13(claudeDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
@@ -6401,7 +6409,7 @@ function findTranscript(id, cwd, claudeDir = claudeHome()) {
 }
 function readLines2(path) {
   try {
-    return readFileSync5(path, "utf8").split(`
+    return readFileSync6(path, "utf8").split(`
 `).filter(Boolean).flatMap((l) => {
       try {
         return [JSON.parse(l)];
@@ -6428,7 +6436,7 @@ function readTranscript(path) {
 }
 function readJsonOr(path) {
   try {
-    return JSON.parse(readFileSync5(path, "utf8"));
+    return JSON.parse(readFileSync6(path, "utf8"));
   } catch {
     return;
   }
