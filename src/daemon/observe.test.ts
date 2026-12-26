@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Pr } from "../sdk/extension";
 import type { RemyEvent } from "../sessions/events";
 import type { SessionView, Snapshot } from "../sessions/snapshot";
-import { hookEvents, sessionRef, snapshotEvents } from "./observe";
+import { failureEvents, hookEvents, sessionRef, snapshotEvents } from "./observe";
 
 const pr = (over: Partial<Pr> = {}): Pr => ({
   number: 7,
@@ -60,6 +60,16 @@ describe("events from snapshots", () => {
     ]);
     // CI going back to pending isn't news.
     expect(names(snap(view({ pr: pr({ ci: "fail" }) })), snap(view({ pr: pr({ ci: "pending" }) })))).toEqual([]);
+  });
+
+  test("a turn that failed in T3 is a stop with its error, once", () => {
+    const failed = view({ kind: "t3", status: "failed", error: "limit reached", link: "https://t3/1" });
+    const events = (prev: Snapshot | undefined) => failureEvents(prev, snap(failed), () => "work");
+    expect(events(snap(view()))).toMatchObject([
+      { name: "session.stopped", payload: { last: "limit reached", failed: true, session: { link: "https://t3/1" } } },
+    ]);
+    expect(events(snap(failed))).toEqual([]);
+    expect(events(undefined)).toEqual([]);
   });
 
   test("hook events: a stop, a stop on a question, an exit", () => {

@@ -6,8 +6,10 @@ import type { DaemonStatus } from "../link/protocol";
 import { blocking } from "../messengers/messenger";
 import { checkWorkspace } from "../messengers/workspaces";
 import type { Config } from "../sdk/config";
+import { startsInT3 } from "../sessions/spawn";
 import { PATHS } from "../shared/paths";
 import { VERSION } from "../shared/version";
+import { t3, t3Error } from "../t3/cli";
 import type { CheckRow } from "./ui";
 
 function sh(cmd: string[]) {
@@ -52,6 +54,28 @@ const linearChecks = (c: Config): CheckRow[] =>
       hint: `run \`remy setup ${ws.name}\`, or set REMY_LINEAR_TOKEN_${ws.name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`,
     }));
 
+/** With `t3` on, its server has to answer, and the agents' hooks have to find this Remy. */
+async function t3Checks(c: Config): Promise<CheckRow[]> {
+  if (!startsInT3(c)) return [];
+  const url = await t3(["mcp", "url"]);
+  const rows: CheckRow[] = [
+    { label: "T3 server answers", ok: url.ok, hint: t3Error(url) },
+    {
+      label: "T3 agents may have full access",
+      ok: c.t3?.fullAccess === true,
+      hint: `T3 starts agents with no permission checks; allow it with "t3": { "fullAccess": true } in ${PATHS.config}`,
+    },
+  ];
+  if (process.env.REMY_DIR)
+    rows.push({
+      label: "REMY_DIR in T3",
+      ok: false,
+      optional: true,
+      hint: "agents in T3 get the T3 server's environment: start it with the same REMY_DIR, or their hooks report to ~/.remy",
+    });
+  return rows;
+}
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 18); don't add to it
 export async function doctor(): Promise<{ ok: boolean; rows: CheckRow[] }> {
   const rows: CheckRow[] = [];
@@ -76,6 +100,7 @@ export async function doctor(): Promise<{ ok: boolean; rows: CheckRow[] }> {
   );
   rows.push(...perWorkspace.flat());
   rows.push(...linearChecks(c));
+  rows.push(...(await t3Checks(c)));
   // Telegram gives a bot's messages to one reader, so two workspaces can't share a bot.
   const byBot = new Map<string, string>();
   for (const ws of c.workspaces.filter((w) => w.telegram)) {

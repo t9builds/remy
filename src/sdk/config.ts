@@ -101,6 +101,20 @@ export type Workspace = Routing & {
   main?: MessengerKind;
 };
 
+/**
+ * Start agents as T3 Code threads on this machine instead of `claude --bg` (t3/, ADR-0025), so you can open and steer
+ * them in T3. The block turns it on; `enabled: false` turns it off, and agents already in T3 stay tracked.
+ */
+export type T3Settings = {
+  /** Default true: the block's presence turns it on. */
+  enabled?: boolean;
+  /**
+   * Has to be true. T3's command starts every thread with full access and has no option for less, so
+   * `spawnPermissionMode` doesn't apply; saying so here keeps that from happening unnoticed.
+   */
+  fullAccess: boolean;
+};
+
 export type Config = {
   workspaces: Workspace[];
   /** Folders that hold your repos; `remy spawn --repo <name>` looks here. */
@@ -111,6 +125,8 @@ export type Config = {
   spawnPermissionMode: string;
   /** Create a git worktree for each spawned agent (`claude -w`). */
   spawnWorktree: boolean;
+  /** Start agents as T3 Code threads. */
+  t3?: T3Settings;
   /** Minutes between change digests. */
   digestMinutes: number;
   /** Session name of the coordinator itself. */

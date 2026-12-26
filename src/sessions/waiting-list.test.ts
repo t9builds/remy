@@ -161,3 +161,26 @@ test("a permission prompt on a factory agent doesn't offer resume, which `remy r
   });
   expect(waitingListOf(snap(factory))[0]?.action).toBe(`\`claude attach ${factory.name}\``);
 });
+
+test("an agent in T3 that failed, asks for a permission or can't be seen, with the way to its thread", () => {
+  const t3 = (over: Partial<SessionView>) => session({ kind: "t3", link: "https://t3/1", ...over });
+  const sessions = [
+    t3({ name: "failed", status: "failed", error: "exited with code 143" }),
+    t3({
+      name: "perm",
+      status: "waiting",
+      lastEvent: { event: "Notification", type: "permission_prompt", ts: 1 },
+    }),
+    t3({ name: "down", status: "unreachable" }),
+    t3({ name: "step", status: "failed", role: "factory" }),
+    t3({ name: "works", status: "busy" }),
+  ];
+  const items = waitingListOf(snap(...sessions));
+  expect(items.map((i) => [i.session, i.why, i.action])).toEqual([
+    ["perm", "wants a permission", "answer it in T3"],
+    ["failed", "failed: exited with code 143", 'reply "resume"'],
+    ["down", "T3 doesn't answer", "check that its server runs"],
+  ]);
+  expect(formatWaitingList(items.slice(1, 2))).toContain('reply "resume" · <https://t3/1|T3>');
+  expect(formatWaitingList(items.slice(1, 2), [], true)).toContain("(T3: https://t3/1)");
+});

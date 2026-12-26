@@ -18,6 +18,8 @@ export type WaitingItem = {
   /** The one thing to do about it. */
   action: string;
   pr?: string;
+  /** Where to open the agent in T3. */
+  link?: string;
 };
 
 const MARK = ["🔴", "🟠", "🟡", "🟢", "⚪"];
@@ -67,9 +69,22 @@ export function questionOf(last: string | undefined): string | undefined {
   return q ? short(q) : undefined;
 }
 
+type Reason = Pick<WaitingItem, "rank" | "why" | "action">;
+
+/** Why an agent in T3 waits on the user, where that differs from a session of Claude Code's own (`itemOf`). */
+function threadItemOf(s: SessionView): Reason | undefined {
+  if (s.status === "unreachable") return { rank: 2, why: "T3 doesn't answer", action: "check that its server runs" };
+  // The factory holds the run of a step agent that failed, and that is on the list.
+  if (s.status === "failed" && !s.role)
+    return { rank: 0, why: `failed: ${short(s.error ?? "no reason given")}`, action: 'reply "resume"' };
+  if (s.status === "waiting" && s.lastEvent?.type === "permission_prompt")
+    return { rank: 0, why: "wants a permission", action: "answer it in T3" };
+  return itemOf(s);
+}
+
 /** Why `s` waits on the user, if it does. A session counts once, under its most urgent reason. */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 25); don't add to it
-function itemOf(s: SessionView): Omit<WaitingItem, "session" | "sessionId" | "cwd" | "repo" | "pr"> | undefined {
+function itemOf(s: SessionView): Reason | undefined {
   const pr = s.pr?.state === "OPEN" ? s.pr : undefined;
   const asked = s.lastEvent?.event === "Stop" ? questionOf(s.lastEvent.text) : undefined;
   // A picker (AskUserQuestion): Remy relays it to the agent's thread, and a reply there answers it.
@@ -106,7 +121,7 @@ function itemOf(s: SessionView): Omit<WaitingItem, "session" | "sessionId" | "cw
 export function waitingListOf(snapshot: Snapshot): WaitingItem[] {
   const items: (WaitingItem & { since: number })[] = [];
   for (const s of snapshot.sessions) {
-    const it = itemOf(s);
+    const it = s.kind === "t3" ? threadItemOf(s) : itemOf(s);
     if (it)
       items.push({
         ...it,
@@ -115,6 +130,7 @@ export function waitingListOf(snapshot: Snapshot): WaitingItem[] {
         cwd: s.cwd,
         repo: s.repo,
         pr: s.pr?.url,
+        link: s.link,
         since: s.lastEvent?.ts ?? s.startedAt,
       });
   }
@@ -131,7 +147,8 @@ export function formatWaitingList(items: WaitingItem[], sessions: SessionView[] 
   const lines = items.map((it) => {
     const name = !it.pr ? it.session : plain ? `${it.session} (${it.pr})` : `<${it.pr}|${it.session}>`;
     const what = about.get(it.sessionId);
-    return `${MARK[it.rank]} *${name}* · ${it.why} → ${it.action}${what ? `\n      _${aboutOf(what, 60)}_` : ""}`;
+    const t3 = !it.link ? "" : plain ? ` (T3: ${it.link})` : ` · <${it.link}|T3>`;
+    return `${MARK[it.rank]} *${name}* · ${it.why} → ${it.action}${t3}${what ? `\n      _${aboutOf(what, 60)}_` : ""}`;
   });
   return `*Waiting on you (${items.length})*\n${lines.join("\n")}${tail}`;
 }

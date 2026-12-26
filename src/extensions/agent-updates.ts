@@ -13,8 +13,8 @@ const MAX_LAST = 3000;
 
 const reportsInThread = (s: SessionRef) => s.spawned && !s.role;
 
-/** What to post when an agent ends its turn, or undefined when it said nothing. */
-export function turnText(name: string, last: string | undefined, question: string | undefined) {
+/** What to post when an agent ends its turn, or undefined when it said nothing. `link`: where to open it in T3. */
+export function turnText(name: string, last: string | undefined, question: string | undefined, link?: string) {
   const said = last?.trim();
   if (!said) return undefined;
   let cut = said;
@@ -23,18 +23,24 @@ export function turnText(name: string, last: string | undefined, question: strin
     let kept = question ? `…${said.slice(-MAX_LAST)}` : `${said.slice(0, MAX_LAST)}…`;
     // A cut inside a code block leaves half of it; add the missing fence, on a line of its own.
     if ((kept.match(/```/g)?.length ?? 0) % 2) kept = question ? `\`\`\`\n${kept}` : `${kept}\n\`\`\``;
-    cut = `${kept}\n\n_(cut; \`claude logs ${name}\` has all of it)_`;
+    cut = `${kept}\n\n_(cut; ${link ? `[T3](${link})` : `\`claude logs ${name}\``} has all of it)_`;
   }
   const body = defang(cut);
   return question
-    ? `❓ **${name}** asks:\n\n${body}\n\n_Reply here to answer._`
+    ? `❓ **${name}** asks:\n\n${body}\n\n_Reply here to answer${link ? `, or [open it in T3](${link})` : ""}._`
     : `**${name}** finished its turn:\n\n${body}`;
 }
 
+/** What to post when an agent's turn in T3 broke off with an error. */
+export const failureText = (name: string, error: string | undefined, link: string | undefined) =>
+  `⚠️ **${name}** stopped on an error:\n\n${defang(error?.trim().slice(0, MAX_LAST) || "T3 gives no reason")}\n\n_Reply "resume" to have it carry on${link ? `, or [open it in T3](${link})` : ""}._`;
+
 export default function agentUpdates(remy: Remy) {
-  remy.on("session.stopped", async ({ session, last, question }) => {
+  remy.on("session.stopped", async ({ session, last, question, failed }) => {
     if (!reportsInThread(session)) return;
-    const text = turnText(session.name, last, question);
+    const text = failed
+      ? failureText(session.name, last, session.link)
+      : turnText(session.name, last, question, session.link);
     if (!text) return;
     try {
       await remy.post(text, { session: session.name, expectReply: !!question, markdown: true });

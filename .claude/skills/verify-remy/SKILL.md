@@ -26,6 +26,8 @@ bun .claude/skills/verify-remy/harness.ts launch --coordinator
 
 It makes a fresh `REMY_DIR` under `$TMPDIR/remy-verify/<checkout>/home`, writes a config with one workspace, `verify` (Slack, `poll`, `digestMinutes: 1`, `tickSeconds: 15`, `autonomy: "notify"`, repo roots holding only a fixture git repo), accepts Claude Code's trust prompt for the fixture repo (agents can't start in an untrusted folder), starts `bun src/cli.ts daemon` from this checkout, and waits for `started … verify` in its log. The workspace trusts the Remy Verify app (`slack.trustedApps`), so messages the harness posts with your token count as yours. `--coordinator` also starts the coordinator in tmux: this checkout's plugin (`--plugin-dir`, the installed `remy` turned off), its `coordinator.md` and `src/channel.ts`; it answers Claude Code's two start-up prompts (trust the folder, development channels) and waits for `link: coordinator connected`. Its first act is a hello in the DM. `harness.ts coordinator` adds one to a run launched without.
 
+`--t3` starts the run's agents as T3 Code threads, in worktrees; it needs T3 Code running on this machine and shows its threads in the user's T3 until `cleanup`. See [features/t3.md](features/t3.md).
+
 Run the checkout's CLI against the run with its `REMY_DIR`: `eval "$(bun .claude/skills/verify-remy/harness.ts env)"` sets it for the shell, then `bun src/cli.ts status`, `bun src/cli.ts queue`, …
 
 ## Doctor

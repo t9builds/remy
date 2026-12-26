@@ -5,6 +5,7 @@ import { daemon } from "./cli/commands/daemon";
 import { factory, report } from "./cli/commands/factory";
 import { post } from "./cli/commands/post";
 import { resume } from "./cli/commands/resume";
+import { send } from "./cli/commands/send";
 import { spawn } from "./cli/commands/spawn";
 import { start } from "./cli/commands/start";
 import { changes, status, waitingList } from "./cli/commands/status";
@@ -30,6 +31,7 @@ const HELP = formatHelp("remy — a coordinator for your Claude Code sessions, i
     "resume <name>",
     "Carry on an agent's own session in the background, stopping it first if it's stuck; keeps its history and worktree",
   ],
+  ["send <name> <message…>", "Message an agent that runs in T3 Code: its next turn, or the answer to its question"],
   [
     "factory [--json] | factory start <pr> | factory retry <pr> | factory check [repo]",
     "Where each PR stands in its factory pipeline; start runs one no session of yours is on; retry runs a held step again; check validates a repo's .remy/factory.ts",
@@ -51,6 +53,7 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
   changes: () => changes(),
   spawn,
   resume,
+  send,
   factory,
   report,
   trace,

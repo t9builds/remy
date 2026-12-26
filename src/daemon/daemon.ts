@@ -29,12 +29,12 @@ import type { Config } from "../sdk/config";
 import type { EventName, Events, PostOptions, SessionRef } from "../sdk/extension";
 import { listAgents } from "../sessions/agents";
 import { snapshotDiff } from "../sessions/changes";
-import { closeAndRecord, closedAsMerged } from "../sessions/close";
+import { closeAndRecord, closedAsMerged, keepClosed } from "../sessions/close";
 import type { RemyEvent } from "../sessions/events";
 import { githubRepoOf } from "../sessions/git";
 import { type SessionView, type Snapshot, takeSnapshot } from "../sessions/snapshot";
 import { spawnAgent } from "../sessions/spawn";
-import { noteSession, type Spawned, spawnedEntry } from "../sessions/spawned";
+import { noteSession, routedFolder, type Spawned, spawnedEntry } from "../sessions/spawned";
 import { questionOf } from "../sessions/waiting-list";
 import { ensureDir, readJson, writeJson } from "../shared/json-file";
 import { formatNotice } from "../shared/notices";
@@ -42,7 +42,7 @@ import { PATHS, REMY_DIR } from "../shared/paths";
 import { VERSION } from "../shared/version";
 import { coalesce } from "./coalesce";
 import { heldBefore, keepHeld } from "./held";
-import { type Emitted, hookEvents, sessionRef, snapshotEvents } from "./observe";
+import { type Emitted, failureEvents, hookEvents, sessionRef, snapshotEvents } from "./observe";
 import { createPickers } from "./pickers";
 import { composeWaitingList, showWaitingList } from "./pinned-waiting-list";
 import { agentUpdatesPostsIt, originThread, reporterPost } from "./routing";
@@ -93,7 +93,9 @@ async function push(kind: string, content: string, meta: Record<string, string> 
 /** Push to the coordinator, or hold it until one connects. */
 function tell(kind: string, content: string, meta: Record<string, string>) {
   log("push", kind, meta.workspace ?? "", content.slice(0, 120).replace(/\n/g, " "), link.connected ? "" : "(held)");
-  link.push({ kind, content, meta: { ...meta, kind } });
+  // An agent in T3 is messaged with `remy send`, so the coordinator is told when an event is about one.
+  const t3 = meta.session && readJson<Spawned>(PATHS.spawned, {})[meta.session]?.t3;
+  link.push({ kind, content, meta: { ...meta, ...(t3 && { t3: t3.link ?? "yes" }), kind } });
 }
 
 const sink: Sink = {
@@ -112,8 +114,10 @@ let opened!: () => void;
 /** Settles once the workspaces are open; requests wait for it. */
 const ready = new Promise<void>((r) => (opened = r));
 
-const workspaceOf = (cwd?: string, repo?: string) =>
-  workspaceFor({ cwd, repo: repo ?? githubRepoOf(cwd) }, active)?.name ?? "";
+const workspaceOf = (cwd?: string, repo?: string) => {
+  const folder = routedFolder(readJson<Spawned>(PATHS.spawned, {}), cwd);
+  return workspaceFor({ cwd: folder, repo: repo ?? githubRepoOf(cwd) }, active)?.name ?? "";
+};
 
 function bridgeFor(workspace?: string, cwd?: string): Messenger {
   const b = (workspace && bridges.get(workspace)) || bridges.get(workspaceOf(cwd)) || bridges.values().next().value;
@@ -287,7 +291,7 @@ async function onEvent(e: RemyEvent) {
   if (e.cwd) cwdById.set(e.session_id, e.cwd);
   // Read on every event: `remy spawn` writes this file from another process.
   const spawned = readJson<Spawned>(PATHS.spawned, {});
-  if (noteSession(spawned, e.session_id, e.transcript_path)) writeJson(PATHS.spawned, spawned);
+  if (noteSession(spawned, e.session_id, e.transcript_path, e.claude_session)) writeJson(PATHS.spawned, spawned);
   scheduleWaitingList();
   // A picker that ran, failed, or whose turn or session ended was settled in the terminal.
   pickers.ended(e);
@@ -480,6 +484,15 @@ async function emit(events: Emitted[]) {
 
 const viewWorkspace = (s: SessionView) => workspaceOf(s.cwd, s.repo);
 
+/** An agent in T3 that never ends a turn (it fails) has no hook event to learn its session from, so a look does too. */
+function noteThreadSessions(snap: Snapshot) {
+  const spawned = readJson<Spawned>(PATHS.spawned, {});
+  const noted = snap.sessions.filter(
+    (s) => s.claudeSession && noteSession(spawned, s.sessionId, undefined, s.claudeSession),
+  );
+  if (noted.length) writeJson(PATHS.spawned, spawned);
+}
+
 let observing = false;
 /** Look at the sessions again: raise what changed, then `tick`. A look still running skips the next one. */
 async function observe() {
@@ -489,7 +502,8 @@ async function observe() {
     const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
-    await emit(snapshotEvents(prev, next, viewWorkspace));
+    noteThreadSessions(next);
+    await emit([...snapshotEvents(prev, next, viewWorkspace), ...failureEvents(prev, next, viewWorkspace)]);
     if (prev) await host.emit("tick", { at: next.takenAt });
     await refreshWaitingList(next);
   } catch (e: any) {
@@ -528,8 +542,10 @@ function newHost() {
       const s = lastSnapshot?.sessions.find((x) => x.name === name) ?? (await agents(0)).find((r) => r.name === name);
       if (!s) throw new Error(`no session named "${name}"`);
       const spawned = readJson<Spawned>(PATHS.spawned, {});
-      const cleanup = closeAndRecord(spawned, s, opts?.merged);
-      writeJson(PATHS.spawned, spawned);
+      const cleanup = await closeAndRecord(spawned, s, opts?.merged);
+      const now = readJson<Spawned>(PATHS.spawned, {});
+      keepClosed(now, spawned, s);
+      writeJson(PATHS.spawned, now);
       agentsCache.at = 0;
       if (lastSnapshot)
         lastSnapshot = { ...lastSnapshot, sessions: lastSnapshot.sessions.filter((x) => x.sessionId !== s.sessionId) };

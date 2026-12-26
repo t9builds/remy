@@ -30,7 +30,7 @@ export type Pr = {
   head?: string;
 };
 
-/** A started agent: its name, its worktree label, the session id `claude --bg` printed, and its folder. */
+/** A started agent: its name, its worktree label, the session id `claude --bg` printed (or its T3 thread's), and its folder. */
 export type SpawnResult = {
   name: string;
   label: string;
@@ -41,6 +41,8 @@ export type SpawnResult = {
   /** What the agent runs on (`claude --model`, `--effort`), from its step's `models`. */
   model?: string;
   effort?: Effort;
+  /** Where to open the agent in T3 Code, when it runs there (`t3` in the config). */
+  link?: string;
 };
 
 /** A Claude Code session as extensions see it. */
@@ -62,8 +64,13 @@ export type SessionRef = {
   slackTask?: string;
   /** Set for an agent started with a `role` (e.g. the factory's step agents). */
   role?: string;
-  /** As last seen: idle, busy, waiting, or ended (a background session whose process is gone). */
+  /**
+   * As last seen: idle, busy, waiting, or ended (a background session whose process is gone). An agent in T3 can also be
+   * failed (its last turn broke off with an error) or unreachable (T3 didn't answer, so what it does is unknown).
+   */
   status: string;
+  /** Where to open it in T3 Code, for an agent that runs there. */
+  link?: string;
   /** Its branch's PR, as last seen. */
   pr?: Pr;
   /** The workspace it reports to. */
@@ -75,8 +82,11 @@ export type Events = {
   "session.started": { session: SessionRef };
   /** A session waits for the user: it ended its turn on a question, or has been blocked on input for a while. */
   "session.asks": { session: SessionRef; question: string; reason: "question" | "permission_prompt" | "input" };
-  /** A session ended its turn. `question`: what it asks, when the turn ended on a question. */
-  "session.stopped": { session: SessionRef; last?: string; question?: string };
+  /**
+   * A session ended its turn. `question`: what it asks, when the turn ended on a question. `failed`: the turn broke off
+   * with an error, which `last` then is (agents in T3 only).
+   */
+  "session.stopped": { session: SessionRef; last?: string; question?: string; failed?: boolean };
   /** A session is gone. `merged`: Remy closed it because its PR merged. */
   "session.ended": { session: SessionRef; reason?: string; merged?: boolean };
   /** A session's branch got a PR. */
@@ -224,7 +234,8 @@ export interface Remy {
     slackTask?: string;
   }): Promise<SpawnResult>;
   /**
-   * Close a session: `claude rm` (session and worktree), or `claude stop` when the worktree has work left. Returns
+   * Close a session: `claude rm` (session and worktree), or `claude stop` when the worktree has work left; an agent in
+   * T3 is settled there, and its worktree removed unless it has work left. Returns
    * what happened. `merged`: an agent closed because this PR merged; it then counts as merged (`remy status --merged`).
    */
   close(session: string, opts?: { merged?: Pr }): Promise<string>;

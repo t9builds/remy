@@ -14,7 +14,13 @@ export type SessionView = {
   sessionId: string;
   name: string;
   kind: string;
-  status: string; // idle | busy | waiting | ended (a background session whose process is gone; `remy resume` continues it)
+  /** idle | busy | waiting | ended (its process is gone; `remy resume` continues it); in T3 also failed | unreachable. */
+  status: string;
+  /** Where to open an agent in T3, and why its last turn failed there. */
+  link?: string;
+  error?: string;
+  /** Claude Code's id of the session inside its thread, while that one's process lives. */
+  claudeSession?: string;
   cwd: string;
   startedAt: number;
   spawned: boolean;
@@ -62,6 +68,9 @@ export async function takeSnapshot(config = loadConfig()): Promise<Snapshot> {
         name: a.name,
         kind: a.kind,
         status: a.status ?? "ended",
+        link: a.link,
+        error: a.error,
+        claudeSession: a.claudeSession,
         cwd,
         startedAt: a.startedAt,
         spawned: !!spawn,

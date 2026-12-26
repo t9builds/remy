@@ -63,9 +63,24 @@ module.exports = {
       name: "sessions-are-the-domain",
       severity: "error",
       comment:
-        "sessions/ is what Remy knows about Claude Code sessions; it doesn't know which app the user talks through.",
+        "sessions/ is what Remy knows about Claude Code sessions and its agents in T3; it doesn't know which app the user talks through.",
       from: { path: "^src/sessions/" },
-      to: { path: "^src/", pathNot: "^src/(sessions|config|shared|sdk)/" },
+      to: { path: "^src/", pathNot: "^src/(sessions|t3|config|shared|sdk)/" },
+    },
+    {
+      name: "t3-is-an-adapter",
+      severity: "error",
+      comment:
+        "t3/ talks to T3 Code and knows threads, not agents or sessions: what a thread means to Remy is in sessions/.",
+      from: { path: "^src/t3/" },
+      to: { path: "^src/", pathNot: "^src/(t3|shared|sdk)/" },
+    },
+    {
+      name: "t3-behind-sessions",
+      severity: "error",
+      comment: "T3 is optional: only sessions/ reaches it, and `remy doctor`, which checks it.",
+      from: { path: "^src/", pathNot: ["^src/(t3|sessions)/", "^src/cli/doctor\\.ts$"] },
+      to: { path: "^src/t3/" },
     },
     {
       name: "config-is-low",

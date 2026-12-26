@@ -87,6 +87,7 @@ level you set.
 | [Configuration](docs/configuration.md) | `~/.remy/config.json` and the models each step runs on |
 | [Factory](docs/factory.md) | Pipelines that take a PR to production, and auto-pickup |
 | [Linear](docs/linear.md) | A Linear issue per PR, moved along as the PR goes |
+| [Agents in T3 Code](docs/t3.md) | Optional: run agents as T3 Code threads you can open and steer |
 | [Extensions](docs/extensions.md) | Your own behaviors in TypeScript |
 | [How it works](docs/architecture.md) | Hooks, the daemon, the coordinator and the messengers |
 

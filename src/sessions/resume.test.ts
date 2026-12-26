@@ -275,3 +275,26 @@ test("toResume returns a gone agent with why, the last event's folder and its re
   expect(out).toEqual([{ name: "pear", why: "its process had ended", cwd, repo: "o/r" }]);
   expect(seen).toEqual([cwd]);
 });
+
+test("an agent in T3 is resumed by a message to its thread, unless it works or asks", async () => {
+  const thread = (status: string) =>
+    row({ sessionId: "mcp:1", kind: "t3", status, link: "https://t3/1", pid: undefined });
+  const spawned: Spawned = { pear: { ...spawn, id: "mcp:1", t3: { title: "pear · r-fix" } } };
+  const sent: string[] = [];
+  const resume = (status: string) =>
+    resumeSession("pear", "why", {
+      agents: async () => [thread(status)],
+      spawned: () => spawned,
+      sendToThread: async (id, text) => void sent.push(`${id} ${text}`),
+      run: () => {
+        throw new Error("claude was asked");
+      },
+    });
+  expect(await resume("failed")).toMatchObject({ sessionId: "mcp:1", output: "T3 thread https://t3/1" });
+  expect(sent).toEqual([`mcp:1 ${resumePrompt("why")}`]);
+  expect(resume("busy")).rejects.toThrow("pear is working: https://t3/1");
+  expect(resume("waiting")).rejects.toThrow("remy send pear");
+  expect(resume("unreachable")).rejects.toThrow("T3 doesn't answer");
+  // `remy start` leaves T3's threads to T3.
+  expect(resumeReason({ spawn: spawned.pear!, row: thread("failed") }, now)).toBeUndefined();
+});
