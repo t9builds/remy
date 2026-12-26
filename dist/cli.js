@@ -293,6 +293,7 @@ function loadConfig() {
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
   config.workspaces = config.workspaces.map(migrateWorkspace);
+  config.repoRoots = config.repoRoots.map(expandHome);
   delete config.slackUserId;
   return config;
 }
