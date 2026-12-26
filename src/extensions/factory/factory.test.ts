@@ -393,6 +393,40 @@ test("a held run that restarts on new commits remembers its agents as earlier, s
   ]);
 });
 
+test("a held run whose agent pushed and then reported `fixed` late starts over on the new head", async () => {
+  const root = repo("api-late", GOOD);
+  const now = Date.now();
+  const held: Run = {
+    ...savedRun(root, 7, "held"),
+    since: now - 60_000,
+    reason: "review (old-agent) has worked for over 60 min without reporting",
+    agent: { name: "old-agent", startedAt: now - 2 * 3_600_000 },
+  };
+  const late: Report = { pr: held.pr, at: now - 1000, step: "review", verdict: "fixed", head: "bbb" };
+  const stateDir = join(dir, `state-${Math.random()}`);
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, "builtin_factory.json"), JSON.stringify({ runs: { [held.pr]: held } }));
+  const config: Config = { ...DEFAULTS, repoRoots: [dir], autonomy: "merge", extensions: { repos: ["api-late"] } };
+  const sessions = [ref({ cwd: root, pr: { ...pr, url: held.pr, head: "bbb" } })];
+  const world: Partial<Env> = {
+    pr: async () => ({ ...pr, state: "OPEN", head: "bbb", lines: 1, files: [], allFiles: true }),
+    reports: () => [late],
+    spawn: async () => ({ name: "new-agent" }),
+  };
+  const { h } = await hostWith(config, sessions, world, stateDir);
+  await h.emit("tick", { at: 1 });
+  const run = JSON.parse(readFileSync(join(stateDir, "builtin_factory.json"), "utf8")).runs[held.pr] as Run;
+  expect(run).toMatchObject({
+    head: "bbb",
+    step: 0,
+    round: 1,
+    stage: "agent",
+    reports: [],
+    agent: { name: "new-agent" },
+  });
+  expect(run.fixes).toBeUndefined();
+});
+
 test.each(["fixing", "resolving"] as const)(
   "a %s run with its agent running counts against maxFactoryAgents",
   async (stage) => {

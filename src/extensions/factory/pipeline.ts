@@ -533,8 +533,10 @@ async function held(run: Run, f: Factory, env: Env, now: number): Promise<boolea
 
 /**
  * Whether the run is held because its agent hadn't reported (`reportOf`) and that agent's verdict has landed since.
- * The verdict must cover the commit the run checks or the PR's head now (a `fixed` names the commit it pushed); one
- * for any other commit is stale, and the run stays held for the user.
+ * A report names the PR's head when it was made, not the commit the agent read. So a `pass` or `fail` counts only on
+ * the commit the run checks: on a newer head it would vouch for commits nobody reviewed. A `fixed` may also name the
+ * PR's head now, since the agent pushed. After the merge the agent checks what was deployed, so the head says nothing.
+ * On a closed PR there is nothing left to go on with. Otherwise the run stays held for the user.
  */
 async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
   const step = f.steps[run.step];
@@ -543,8 +545,10 @@ async function lateVerdict(run: Run, f: Factory, env: Env): Promise<boolean> {
   const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
   const report = silent ? agentReport(run, step, agent, env) : undefined;
   if (!report) return false;
-  if (!report.head || report.head === run.head) return true;
-  return (await env.pr(run.pr))?.head === report.head;
+  const d = await env.pr(run.pr);
+  if (d?.state === "CLOSED") return false;
+  if (run.mergeSha || !report.head || report.head === run.head) return true;
+  return report.verdict === "fixed" && report.head === d?.head;
 }
 
 /** The newest verdict `agent` reported on `step` of this run. */

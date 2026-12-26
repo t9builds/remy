@@ -1553,6 +1553,87 @@ describe("a verdict that lands after the run stopped waiting for it", () => {
     expect(run.stage).toBe("held");
   });
 
+  test.each(["pass", "fail"] as const)(
+    "a late %s on commits pushed since the agent started is not taken",
+    async (v) => {
+      const { w, env, run } = await timedOut();
+      w.pr = { ...w.pr, head: "bbb" };
+      w.report(v);
+      await go(run, env);
+      expect(run.stage).toBe("held");
+      expect(w.merges).toEqual([]);
+      expect(w.notices).toEqual([]);
+    },
+  );
+
+  test("a late pass on the run's commit is taken after the PR moved on, and the new head is reviewed", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass");
+    w.pr = { ...w.pr, head: "bbb" };
+    await go(run, env);
+    expect(run.reports.map((r) => r.head)).toEqual(["aaa"]);
+    expect(at(run)).toBe("agent:agent review");
+    expect(run.head).toBe("bbb");
+    expect(w.merges).toEqual([]);
+  });
+
+  test("a late report without a head is taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.t += 1000;
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "pass" });
+    await go(run, env);
+    expect(run.reports.map((r) => r.verdict)).toEqual(["pass"]);
+  });
+
+  test("a late pass on the run's commit is taken when the PR can't be looked up", async () => {
+    const { w, env, run } = await timedOut();
+    w.report("pass");
+    await go(run, { ...env, pr: async () => undefined });
+    expect(run.reports.map((r) => r.verdict)).toEqual(["pass"]);
+  });
+
+  test("a late fail on a PR closed meanwhile is not taken", async () => {
+    const { w, env, run } = await timedOut();
+    w.pr = { ...w.pr, state: "CLOSED" };
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    expect(run.stage).toBe("held");
+    expect(w.notices).toEqual([]);
+  });
+
+  test("a merge by hand wins over a late fail, and a later step's late pass is taken after it", async () => {
+    const { w, env, run } = await timedOut();
+    // Merged with a commit the run never saw, so its head stays behind the PR's.
+    w.pr = { ...w.pr, head: "bbb", state: "MERGED", mergeSha: "mmm" };
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "fail", head: "aaa" });
+    await go(run, env);
+    expect(at(run)).toBe("running:wait deploy");
+    expect(w.notices).toEqual([]);
+
+    w.builds.set("mmm:cloudbuild", { status: "success" });
+    await go(run, env);
+    w.t += 61 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("verify-dev (agent2) has worked for over 60 min without reporting");
+    w.report("pass");
+    await go(run, env);
+    expect(at(run)).toBe("agent:agent release-check");
+  });
+
+  test("a run held on its fixer's timeout is not moved by a report on the current step", async () => {
+    const { w, env } = world();
+    const run = newRun();
+    await go(run, env);
+    w.report("fail", "the login breaks");
+    await go(run, env);
+    w.t += 61 * 60_000;
+    await go(run, env);
+    expect(run.reason).toBe("fix (agent2) has worked for over 60 min without reporting");
+    w.reports.push({ pr: URL, at: w.t, step: "review", verdict: "pass", head: "aaa" });
+    await go(run, env);
+    expect(run.stage).toBe("held");
+  });
+
   test("a report on another step is not taken", async () => {
     const { w, env, run } = await timedOut();
     w.t += 1000;
@@ -1561,16 +1642,19 @@ describe("a verdict that lands after the run stopped waiting for it", () => {
     expect(run.stage).toBe("held");
   });
 
-  test("a run held for another reason is not moved by a report", async () => {
-    const { w, env } = world();
-    const run = newRun();
-    await go(run, env);
-    Object.assign(run, { stage: "held", since: w.t, reason: "CI fails: build" });
-    w.report("pass");
-    await go(run, env);
-    expect(run.stage).toBe("held");
-    expect(run.reports).toEqual([]);
-  });
+  test.each(["CI fails: build", "review (agent1) needs your call"])(
+    "a run held for another reason is not moved by a report: %s",
+    async (reason) => {
+      const { w, env } = world();
+      const run = newRun();
+      await go(run, env);
+      Object.assign(run, { stage: "held", since: w.t, reason });
+      w.report("pass");
+      await go(run, env);
+      expect(run.stage).toBe("held");
+      expect(run.reports).toEqual([]);
+    },
+  );
 
   test("a retry still wins over a late verdict", async () => {
     const { w, env, run } = await timedOut();
