@@ -55,10 +55,14 @@ export const isReady = (s: SessionRef) =>
 const isOrphan = (s: SessionRef, current: Set<string>) => s.role === "factory" && !current.has(s.name);
 
 /**
- * Whether `head` is nothing new to a run: the commit it checked, or the one its last agent left behind. A run held
- * right after an agent pushed still has the head that agent started on, and the factory's own push must not restart it.
+ * Whether `head` is nothing new to a run: the commit it checked, or the fixes its last agent reported. A run held right
+ * after an agent pushed still has the head that agent started on, and the factory's own push must not restart it. Only
+ * `fixed` says the agent pushed: with any other verdict, a new head in its report is someone else's push.
  */
-const hasSeen = (run: Run, head?: string) => run.head === head || run.reports.at(-1)?.head === head;
+const hasSeen = (run: Run, head?: string) => {
+  const last = run.reports.at(-1);
+  return run.head === head || (last?.verdict === "fixed" && last.head === head);
+};
 
 export default (remy: Remy) => createFactory()(remy);
 

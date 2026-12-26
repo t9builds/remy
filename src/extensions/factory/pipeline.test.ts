@@ -1128,14 +1128,23 @@ describe("conflicts with the base (ADR-0015)", () => {
       await pre(run, env);
       expect(run.stage).toBe("running");
     };
-    // An earlier agent still works on the PR, so no resolver starts.
-    run.earlier = [{ name: "old", id: "old" }];
-    w.status.set("old", "busy");
+    /** An earlier agent still works on the PR, so no resolver starts. */
+    const earlierAgentWorks = () => {
+      run.earlier = [{ name: "old", id: "old" }];
+      w.status.set("old", "busy");
+    };
+    earlierAgentWorks();
     for (let i = 0; i < 4; i++) await conflictsThenClears();
     expect(steps(w)).toEqual([]);
     expect(run.resolves).toBe(0);
 
     w.status.delete("old");
+    await conflictsThenClears();
+    expect(steps(w)).toEqual(["resolve"]);
+    expect(run.resolves).toBe(1);
+
+    // The resolver that ran counts for its own conflict only, not for the next one.
+    earlierAgentWorks();
     await conflictsThenClears();
     expect(steps(w)).toEqual(["resolve"]);
     expect(run.resolves).toBe(1);

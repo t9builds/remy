@@ -9,7 +9,7 @@ A step with `repeat: "until-clean"` sends a `fixed` to a fresh agent, so fixes a
 So `maxRounds` now bounds the rounds that may push fixes, and one more round checks the last of them:
 
 1. **The final check.** When round `maxRounds` reports `fixed`, the run waits for the new head and green CI as after any `fixed`, then a fresh agent takes the step once more (round `maxRounds + 1`).
-2. **Its verdict.** `pass` goes on to the next step. `fixed` holds for a person ("still fixing after N rounds and a final check"): the check can never turn into more fixing rounds. `fail` goes the way of any failure (`onFail`).
+2. **Its verdict.** `pass` goes on to the next step. `fixed` holds for a person ("still fixing after N rounds and a final check"): the check can never turn into more fixing rounds. `fail` goes the way of any failure (`onFail`). A held run doesn't restart on the fixes its last agent reported, or the factory's own push would start the rounds over.
 3. **Its prompt.** The agent is told it is the final check of the earlier rounds' fixes, and that if it still fixes something, it reports `fixed` and a person decides. It may still fix, so a person gets the fix and not only a finding.
 4. **A retry** starts the step over at round 1, as before.
 

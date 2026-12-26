@@ -1889,7 +1889,10 @@ var BACKOFF_MS = 30 * 60000;
 var KEEP_MS = 7 * 24 * 3600000;
 var isReady = (s) => !s.role && !!s.pr?.head && s.pr.state === "OPEN" && !s.pr.draft && s.pr.ci !== "fail" && s.pr.review !== "CHANGES_REQUESTED" && s.status !== "busy";
 var isOrphan = (s, current) => s.role === "factory" && !current.has(s.name);
-var hasSeen = (run, head) => run.head === head || run.reports.at(-1)?.head === head;
+var hasSeen = (run, head) => {
+  const last = run.reports.at(-1);
+  return run.head === head || last?.verdict === "fixed" && last.head === head;
+};
 var factory_default = (remy) => createFactory()(remy);
 var createFactory = (world = {}, pickup = {}) => (remy) => {
   const trusted = new Map(remy.trustedRepos().map((r) => [r.root, r.repo]));
