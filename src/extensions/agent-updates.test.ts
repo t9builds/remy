@@ -85,6 +85,18 @@ test("a cut inside a code block closes the fence before the footer", () => {
   expect(text.match(/```/g)).toHaveLength(2);
 });
 
+test("a long turn that ends on a question keeps its end, where the question and its options are", () => {
+  const text = turnText("flan", `${"x".repeat(5000)}\n1. merge\n2. wait\n\nWhich one?`, "Which one?")!;
+  expect(text).toContain("1. merge\n2. wait\n\nWhich one?\n\n_(cut; `claude logs flan` has all of it)_");
+  expect(text.length).toBeLessThan(3200);
+});
+
+test("a question's cut that starts inside a code block opens the fence again", () => {
+  const text = turnText("flan", `\`\`\`ts\n${"x".repeat(5000)}\n\`\`\`\nMerge it?`, "Merge it?")!;
+  expect(text).toContain("asks:\n\n```\n…x");
+  expect(text.match(/```/g)).toHaveLength(2);
+});
+
 test("a question whose post fails goes to the coordinator instead", async () => {
   const { posts, told, fail, raise } = setup();
   fail.post = true;

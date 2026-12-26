@@ -1,5 +1,5 @@
 /** `~/.remy/events.jsonl`, the log the hooks append to and the daemon reads; rotated so it stays small. */
-import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { ensureDir, readJsonl } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 
@@ -20,7 +20,8 @@ export type RemyEvent = {
   permission_mode?: string;
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+/** More than `KEEP_LINES` of the longest lines (about 5 KB, cli/hook.ts), or every append would cut the file again. */
+const MAX_BYTES = 10 * 1024 * 1024;
 const KEEP_LINES = 2000;
 
 /** Add an event to the file, which is cut back to its newest lines once it grows past `MAX_BYTES`. */
@@ -34,7 +35,10 @@ function rotate() {
   try {
     if (statSync(PATHS.events).size < MAX_BYTES) return;
     const lines = readFileSync(PATHS.events, "utf8").trimEnd().split("\n");
-    writeFileSync(PATHS.events, `${lines.slice(-KEEP_LINES).join("\n")}\n`, { mode: 0o600 });
+    // Via a temp file: the daemon, reading half a file, would lose its place in it and replay old events.
+    const tmp = `${PATHS.events}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${lines.slice(-KEEP_LINES).join("\n")}\n`, { mode: 0o600 });
+    renameSync(tmp, PATHS.events);
   } catch {}
 }
 

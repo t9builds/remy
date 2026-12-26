@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   compactEnv,
   compactPct,
+  configModels,
   configStamp,
   loadConfig,
   messengerLabel,
@@ -17,6 +18,7 @@ import type { DaemonStatus } from "../../link/protocol";
 import { blocking } from "../../messengers/messenger";
 import type { Workspace } from "../../sdk/config";
 import { writeJson } from "../../shared/json-file";
+import { modelArgs, sessionModel } from "../../shared/models";
 import { PATHS, PLUGIN_ROOT } from "../../shared/paths";
 import { VERSION } from "../../shared/version";
 import { doctor } from "../doctor";
@@ -27,6 +29,8 @@ import { resumeUnfinished } from "./resume";
 export async function start(extra: string[]) {
   const { rows } = await doctor();
   const c = loadConfig();
+  // A mistake in `models` stops here, before the daemon restarts on the config.
+  const model = sessionModel("coordinator", configModels(c));
   const problems = blocking(rows);
   const offApps = new Set(problems.filter((r) => r.workspace).map((r) => `${r.workspace}/${r.messenger}`));
   const liveApps = (w: Workspace) => messengersOf(w).filter((k) => !offApps.has(`${w.name}/${k}`));
@@ -76,6 +80,8 @@ export async function start(extra: string[]) {
     "server:remy",
     "--append-system-prompt-file",
     join(PLUGIN_ROOT, "coordinator.md"),
+    // A `--model` or `--effort` given to `remy start` wins.
+    ...modelArgs(model, extra),
     ...extra,
     "Coordinator started. Run `remy status`, then post a short hello to each working workspace with how many of its sessions are running and which need attention.",
   ];

@@ -10,12 +10,16 @@
  * A trigger goes into `undelivered` before its task starts and leaves once the task_request is out, so the cursors
  * moving past it never lose it: a look that times out, a failed start, or a daemon stopped mid-look retries it.
  */
-import { fromUser, type Slack, type SlackMessage } from "./client";
+import { fromUser, isTransient, type Slack, type SlackMessage } from "./client";
 
 export type WatchState = {
   /** Per channel: newest top-level ts seen, and per thread root the last reply ts read. */
   channels: Record<string, { since: string; threads: Record<string, string> }>;
-  /** "channel:ts" of messages already acted on → when. */
+  /**
+   * "channel:ts" of messages already acted on → when. Kept for good: an emoji stays on its message, and one that comes
+   * back into view (say, after a newer message is deleted) would start its task again.
+   * shortcut: about 40 bytes per trigger, never dropped; cap it if a state file ever holds tens of thousands.
+   */
   handled: Record<string, number>;
   /** reactions.list has been read once (its first read only records). */
   reactionsBaseline?: boolean;
@@ -64,8 +68,6 @@ export class ChannelWatcher {
     }
     for (const ch of this.channels) await this.scanChannel(ch);
     if (!this.reactionsOff) await this.scanReactions();
-    const old = Date.now() - 14 * 24 * 3600_000;
-    for (const [k, at] of Object.entries(state.handled)) if (at < old) delete state.handled[k];
   }
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 27); don't add to it
@@ -105,6 +107,7 @@ export class ChannelWatcher {
     try {
       items = await this.slack.reactedBy(this.opts.me, 20);
     } catch (e: any) {
+      if (isTransient(e)) return this.opts.log("reactions.list failed, the next look retries it:", e?.message ?? e);
       // Without reactions:read (or if Slack refuses it for a bot token) the emoji still works on top-level messages.
       this.reactionsOff = true;
       this.opts.log("reactions.list unavailable; the emoji trigger works on top-level messages only:", e?.message ?? e);

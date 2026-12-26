@@ -3,7 +3,8 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { Config, MessengerKind, Workspace } from "../sdk/config";
-import { ensureDir, readJson, writeJson } from "../shared/json-file";
+import { modelErrors } from "../sdk/factory";
+import { ensureDir, writeJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 
 /** Slack bot token (xoxb-), Slack app-level token (xapp-), Telegram bot token, Linear personal API key (lin_api_). */
@@ -52,17 +53,41 @@ export function compactEnv(
   return pct && !shell.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(pct) } : {};
 }
 
+/**
+ * Your `models`, checked: a mistake fails the session about to start with the setting it is about, rather than leave
+ * the session on a model you didn't choose.
+ */
+export function configModels(config: Config) {
+  const errors = modelErrors("models", config.models);
+  if (errors.length) throw new Error(`${PATHS.config}: ${errors.join("; ")}`);
+  return config.models;
+}
+
 export function expandHome(p: string) {
   return resolve(p.trim().replace(/^~(?=$|\/)/, homedir()));
 }
 
+/**
+ * What config.json holds, {} when there is none. One that is there but can't be read throws: taken for empty, the next
+ * save (`remy setup`) would overwrite every setting in it.
+ */
+function readConfig(): Partial<Config> & { slackUserId?: string } {
+  try {
+    return JSON.parse(readFileSync(PATHS.config, "utf8"));
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return {};
+    throw new Error(`${PATHS.config} can't be read: ${e?.message ?? e}. Fix it by hand; Remy left it as it is.`);
+  }
+}
+
 export function loadConfig(): Config {
-  const raw = readJson<Partial<Config> & { slackUserId?: string }>(PATHS.config, {});
+  const raw = readConfig();
   const config = { ...DEFAULTS, ...raw };
   // 0.1 configs had a single top-level slackUserId.
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
   config.workspaces = config.workspaces.map(migrateWorkspace);
+  config.repoRoots = config.repoRoots.map(expandHome);
   delete (config as any).slackUserId;
   return config;
 }

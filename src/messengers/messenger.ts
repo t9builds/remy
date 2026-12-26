@@ -47,7 +47,10 @@ export type Sink = {
   log(...a: unknown[]): void;
 };
 
-/** One line of `remy doctor`. A failing `optional` check warns instead of failing. */
+/**
+ * One line of `remy doctor`. A failing `optional` check warns instead of failing: the app opens all the same. An app
+ * that couldn't be reached is one, since that says nothing about its settings and its bridge keeps trying.
+ */
 export type Check = { label: string; ok: boolean; hint?: string; optional?: boolean };
 
 /** The checks that keep something from working. */

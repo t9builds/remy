@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../sdk/config";
-import { compactEnv, compactPct, DEFAULTS, workspaceFor } from "./config";
+import { compactEnv, compactPct, configModels, DEFAULTS, workspaceFor } from "./config";
 
 const config = (workspaces: Config["workspaces"]): Config => ({ ...DEFAULTS, workspaces });
 const work = {
@@ -66,6 +66,17 @@ test("configs from before 0.6 move their flat messenger fields under slack / tel
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("repoRoots written with ~ are loaded as absolute folders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-cfg-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ repoRoots: ["~/work", "/srv/repos"] }));
+  const r = Bun.spawnSync(
+    ["bun", "-e", 'console.log(JSON.stringify(require("./src/config/config").loadConfig().repoRoots))'],
+    { env: { ...process.env, REMY_DIR: dir } },
+  );
+  expect(JSON.parse(r.stdout.toString())).toEqual([at("work"), "/srv/repos"]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("compactPct accepts a whole percentage from 1 to 100", () => {
   expect(compactPct(50)).toBe(50);
   expect(compactPct("60")).toBe(60);
@@ -77,4 +88,43 @@ test("compactEnv sets the override unless the shell already has one", () => {
   expect(compactEnv(50, { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "70" })).toEqual({});
   expect(compactEnv(0, {})).toEqual({});
   expect(compactEnv("abc", {})).toEqual({});
+});
+
+/** `script` in this checkout, with `configJson` (none when undefined) as its config; and the config afterwards. */
+function withConfig(configJson: string | undefined, script: string) {
+  const dir = mkdtempSync(join(tmpdir(), "remy-config-"));
+  const path = join(dir, "config.json");
+  if (configJson !== undefined) writeFileSync(path, configJson);
+  const r = Bun.spawnSync(["bun", "-e", script], { env: { ...process.env, REMY_DIR: dir } });
+  const after = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  rmSync(dir, { recursive: true, force: true });
+  return { out: r.stdout.toString(), err: r.stderr.toString(), ok: r.exitCode === 0, after };
+}
+
+const TRAILING_COMMA = '{ "workspaces": [{ "name": "work", "slack": { "userId": "U1" } }], "autonomy": "merge", }';
+
+test("a config.json with a syntax error is reported, not read as empty; a missing one means the defaults", () => {
+  const load = 'console.log(require("./src/config/config").loadConfig().autonomy)';
+  const broken = withConfig(TRAILING_COMMA, load);
+  expect(broken.ok).toBe(false);
+  expect(broken.err).toMatch(/config\.json can't be read: .*JSON/);
+  expect(withConfig(undefined, load)).toMatchObject({ ok: true, out: `${DEFAULTS.autonomy}\n` });
+});
+
+test("`remy setup` stops at a config.json with a syntax error and leaves the file as it was", () => {
+  const setup = `process.stdin.isTTY = true;
+    await require("./src/cli/setup").setup().catch((e) => console.log("refused:", e.message));
+    process.exit(0);`;
+  const { out, after } = withConfig(TRAILING_COMMA, setup);
+  expect(out).toMatch(/^refused: .*config\.json can't be read/);
+  expect(after).toBe(TRAILING_COMMA);
+});
+
+test("models in config.json are checked where a session is started, and a mistake names the setting", () => {
+  expect(configModels(DEFAULTS)).toBeUndefined();
+  const models = { review: { model: "sonnet" }, default: { effort: "high" as const } };
+  expect(configModels({ ...DEFAULTS, models })).toEqual(models);
+  expect(() => configModels({ ...DEFAULTS, models: { review: { effort: "hgih" } } } as never)).toThrow(
+    "config.json: models.review.effort is one of low, medium, high, xhigh, max",
+  );
 });

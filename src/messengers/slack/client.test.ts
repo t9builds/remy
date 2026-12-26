@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { formBody, fromUser, Slack, type SlackMessage, socketMode } from "./client";
+import { formBody, fromUser, isTransient, Slack, SlackError, type SlackMessage, socketMode } from "./client";
 
 const acks: string[] = [];
 const server = Bun.serve({
@@ -103,4 +103,21 @@ test("Markdown goes in a markdown block, with the text as the fallback; too long
   expect(JSON.parse(sent[0]!.get("blocks")!)).toEqual([{ type: "markdown", text: "**flan** finished its turn" }]);
   expect(sent[1]!.has("blocks")).toBe(false);
   expect(sent[2]!.has("blocks")).toBe(false);
+});
+
+test.each([
+  ["http 503", true],
+  ["http 429", true],
+  ["internal_error", true],
+  ["fatal_error", true],
+  ["ratelimited", true],
+  ["missing_scope", false],
+  ["invalid_auth", false],
+  ["http 404", false],
+])("isTransient: %s is %p", (code, transient) => {
+  expect(isTransient(new SlackError("auth.test", code))).toBe(transient);
+});
+
+test("isTransient: a Slack that can't be reached may answer later", () => {
+  expect(isTransient(new TypeError("Unable to connect"))).toBe(true);
 });

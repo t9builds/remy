@@ -177,14 +177,39 @@ test("reactions that existed at the first scan don't fire", async () => {
 
 test("without reactions.list the watcher keeps working", async () => {
   const s = fakeSlack();
+  let reads = 0;
   s.api.reactedBy = async () => {
-    throw new Error("slack reactions.list: missing_scope");
+    reads++;
+    throw new SlackError("reactions.list", "missing_scope");
   };
   const { w, fired } = watcher(s);
   await w.scan();
   s.say(ME, `<@${BOT}> add a dark mode toggle`);
   await w.scan();
   expect(fired.length).toBe(1);
+  expect(reads).toBe(1); // a scope the token lacks doesn't come back by itself
+});
+
+test("the emoji on a reply still works after a reactions.list that failed in passing", async () => {
+  for (const error of [
+    new TypeError("fetch failed"),
+    new SyntaxError("Failed to parse JSON"), // a 5xx with an HTML body
+    new SlackError("reactions.list", "ratelimited", 30),
+  ]) {
+    const s = fakeSlack();
+    const detail = s.reply(s.say("UALEX", "search is slow"), "USAM", "p95 is 4s");
+    const { w, fired } = watcher(s);
+    await w.scan(); // baseline
+    const { reactedBy } = s.api;
+    s.api.reactedBy = async () => {
+      throw error;
+    };
+    await w.scan();
+    s.api.reactedBy = reactedBy;
+    s.reacted.push({ channel: "C1", message: { ...detail, reactions: [{ name: "mouse", users: [ME] }] } });
+    await w.scan();
+    expect(fired.map((t) => t.message.ts)).toEqual([detail.ts]);
+  }
 });
 
 /** A mention, then a task that won't start: `start` stands in for the bridge's startTask. */
@@ -300,4 +325,24 @@ test("the state is saved once a task_request is out, so a restart doesn't send i
   };
   await w.scan().catch(() => {});
   expect(JSON.parse(saved).undelivered).toBeUndefined();
+});
+
+test("a trigger emoji stays handled for good: neither time nor the message coming back into view fires it again", async () => {
+  const s = fakeSlack();
+  const old = s.say("UALEX", "export fails"); // reacted to before the first scan
+  old.reactions = [{ name: "mouse", users: [ME] }];
+  const { w, fired, state } = watcher(s);
+  await w.scan();
+  const bug = s.say("UALEX", "checkout button does nothing");
+  bug.reactions = [{ name: "mouse", users: [ME] }];
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([bug.ts]);
+  // Three weeks on, with both messages out of view for a while.
+  for (const k of Object.keys(state.handled)) state.handled[k]! -= 21 * 24 * 3600_000;
+  const msgs = s.top.splice(0);
+  await w.scan();
+  s.top.push(...msgs);
+  await w.scan();
+  await w.scan();
+  expect(fired.length).toBe(1);
 });

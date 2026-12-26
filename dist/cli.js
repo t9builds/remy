@@ -195,6 +195,153 @@ import { readFileSync as readFileSync2, statSync, writeFileSync as writeFileSync
 import { homedir as homedir2 } from "os";
 import { join as join2, resolve as resolve2, sep } from "path";
 
+// src/sdk/factory.ts
+var exports_factory = {};
+__export(exports_factory, {
+  EFFORTS: () => EFFORTS,
+  FIXER: () => FIXER,
+  LEVELS: () => LEVELS,
+  RESOLVER: () => RESOLVER,
+  action: () => action,
+  agent: () => agent,
+  atLeast: () => atLeast,
+  defineFactory: () => defineFactory,
+  gate: () => gate,
+  levelOf: () => levelOf,
+  lowerLevel: () => lowerLevel,
+  modelErrors: () => modelErrors,
+  validate: () => validate,
+  wait: () => wait
+});
+var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
+var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
+var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
+var FIXER = "fix";
+var RESOLVER = "resolve";
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function sessionModelErrors(at, m) {
+  if (!isObject(m))
+    return [`${at}: an object like { model: "opus", effort: "high" }`];
+  const errors = Object.keys(m).filter((k) => k !== "model" && k !== "effort").map((k) => `${at}: unknown setting "${k}"; it takes model and effort`);
+  if (m.model !== undefined && !(typeof m.model === "string" && /^[^\s-]\S*$/.test(m.model)))
+    errors.push(`${at}.model is a model alias or name, like "opus" or "claude-opus-5-5"`);
+  if (m.effort !== undefined && !EFFORTS.includes(m.effort))
+    errors.push(`${at}.effort is one of ${EFFORTS.join(", ")}`);
+  return errors;
+}
+function modelErrors(key, models) {
+  if (models === undefined)
+    return [];
+  if (!isObject(models))
+    return [`${key}: an object of step name \u2192 { model, effort }`];
+  return Object.entries(models).flatMap(([step, m]) => sessionModelErrors(`${key}.${step}`, m));
+}
+function factoryModelErrors(f) {
+  if (!isObject(f.models))
+    return modelErrors("models", f.models);
+  const steps = new Set([...f.steps.flatMap((s) => s?.kind === "agent" ? [s.name] : []), FIXER, RESOLVER, "default"]);
+  const unknown = Object.keys(f.models).filter((k) => !steps.has(k)).map((k) => `models.${k}: no agent step "${k}"; a factory sets models for its agent steps, "${FIXER}", "${RESOLVER}" and "default"`);
+  return [...unknown, ...modelErrors("models", f.models)];
+}
+var defineFactory = (f) => f;
+var agent = (name, opts) => ({
+  kind: "agent",
+  name,
+  ...opts
+});
+var wait = (name, opts = {}) => ({
+  kind: "wait",
+  name,
+  ...opts
+});
+var gate = (name, opts = {}) => ({
+  kind: "gate",
+  name,
+  ...opts
+});
+var action = (name, opts = {}) => ({
+  kind: "action",
+  name,
+  ...opts
+});
+function levelOf(step) {
+  if (step.kind !== "action" || step.name === "notify")
+    return "verify";
+  if (step.name === "merge")
+    return "merge";
+  return step.env === "dev" ? "deploy-dev" : "deploy-prod";
+}
+function helperErrors(key, c, skill, what) {
+  if (c === undefined || c === false)
+    return [];
+  if (typeof c !== "object" || c === null)
+    return [`${key}: an object, or false to turn it off`];
+  const errors = [];
+  if (c.maxRounds !== undefined && !(Number.isInteger(c.maxRounds) && c.maxRounds >= 1))
+    errors.push(`${key}: maxRounds is a whole number of at least 1 (false turns ${what} off)`);
+  if (c.timeoutMinutes !== undefined && !(Number.isFinite(c.timeoutMinutes) && c.timeoutMinutes > 0))
+    errors.push(`${key}: timeoutMinutes is a number above 0`);
+  if (c.skill !== undefined && (typeof c.skill !== "string" || !c.skill.trim()))
+    errors.push(`${key}: skill is a skill name, like ${skill}`);
+  if (c.instructions !== undefined && typeof c.instructions !== "string")
+    errors.push(`${key}: instructions is text`);
+  return errors;
+}
+function validate(f) {
+  const errors = [];
+  if (!Array.isArray(f?.steps) || !f.steps.length)
+    return ["it has no steps"];
+  if (f.autonomy && !LEVELS.includes(f.autonomy))
+    errors.push(`autonomy "${f.autonomy}" isn't one of ${LEVELS.join(", ")}`);
+  errors.push(...helperErrors("fixer", f.fixer, "/remy:fix", "the fixer"));
+  errors.push(...helperErrors("conflicts", f.conflicts, "/remy:resolve", "resolving"));
+  errors.push(...factoryModelErrors(f));
+  const cx = f.conflicts;
+  if (cx && typeof cx === "object" && cx.strategy !== undefined && !["merge", "rebase"].includes(cx.strategy))
+    errors.push('conflicts: strategy is "merge" or "rebase"');
+  const names = new Set;
+  f.steps.forEach((s, i) => {
+    const at = `step ${i + 1} (${s?.kind} ${s?.name})`;
+    if (!["agent", "wait", "gate", "action"].includes(s?.kind)) {
+      errors.push(`${at}: unknown kind`);
+      return;
+    }
+    if (s.kind === "agent") {
+      if (!s.skill)
+        errors.push(`${at}: needs a skill`);
+      if (names.has(s.name))
+        errors.push(`${at}: another agent step is called "${s.name}"`);
+      if (s.name === FIXER && f.fixer !== false)
+        errors.push(`${at}: "${FIXER}" is the fixer's name`);
+      if (s.name === RESOLVER && f.conflicts !== false)
+        errors.push(`${at}: "${RESOLVER}" is the conflict resolver's name`);
+      if (s.onFail !== undefined && !["fix", "hold", "ask-human", "notify-author"].includes(s.onFail))
+        errors.push(`${at}: onFail is "fix", "hold", "ask-human" or "notify-author"`);
+      names.add(s.name);
+    }
+    if (s.kind === "wait" && !["ci", "deploy"].includes(s.name))
+      errors.push(`${at}: wait is "ci" or "deploy"`);
+    if (s.kind === "action" && !["merge", "deploy", "notify"].includes(s.name))
+      errors.push(`${at}: action is "merge", "deploy" or "notify"`);
+    if (s.kind === "wait" && s.name === "deploy" || s.kind === "action" && s.name === "deploy") {
+      if (!s.env)
+        errors.push(`${at}: needs env`);
+      else if (!f.environments?.[s.env])
+        errors.push(`${at}: no environment "${s.env}" in environments`);
+    }
+    if (s.kind === "action" && s.name === "deploy" && s.env && f.environments?.[s.env] && !f.environments[s.env].deploy)
+      errors.push(`${at}: environment "${s.env}" has no deploy command`);
+  });
+  for (const s of f.steps)
+    if (s.kind === "gate") {
+      for (const v of s.verdicts ?? [])
+        if (!names.has(v))
+          errors.push(`gate ${s.name}: no agent step "${v}"`);
+    }
+  return errors;
+}
+
 // src/shared/json-file.ts
 import { existsSync as existsSync2, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 
@@ -298,15 +445,31 @@ function compactEnv(value, shell = process.env) {
   const pct = compactPct(value);
   return pct && !shell.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ? { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(pct) } : {};
 }
+function configModels(config) {
+  const errors = modelErrors("models", config.models);
+  if (errors.length)
+    throw new Error(`${PATHS.config}: ${errors.join("; ")}`);
+  return config.models;
+}
 function expandHome(p) {
   return resolve2(p.trim().replace(/^~(?=$|\/)/, homedir2()));
 }
+function readConfig() {
+  try {
+    return JSON.parse(readFileSync2(PATHS.config, "utf8"));
+  } catch (e) {
+    if (e?.code === "ENOENT")
+      return {};
+    throw new Error(`${PATHS.config} can't be read: ${e?.message ?? e}. Fix it by hand; Remy left it as it is.`);
+  }
+}
 function loadConfig() {
-  const raw = readJson(PATHS.config, {});
+  const raw = readConfig();
   const config = { ...DEFAULTS, ...raw };
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
   config.workspaces = config.workspaces.map(migrateWorkspace);
+  config.repoRoots = config.repoRoots.map(expandHome);
   delete config.slackUserId;
   return config;
 }
@@ -657,9 +820,11 @@ function turnText(name, last, question) {
     return;
   let cut = said;
   if (said.length > MAX_LAST) {
-    let kept = `${said.slice(0, MAX_LAST)}\u2026`;
+    let kept = question ? `\u2026${said.slice(-MAX_LAST)}` : `${said.slice(0, MAX_LAST)}\u2026`;
     if ((kept.match(/```/g)?.length ?? 0) % 2)
-      kept += "\n```";
+      kept = question ? `\`\`\`
+${kept}` : `${kept}
+\`\`\``;
     cut = `${kept}
 
 _(cut; \`claude logs ${name}\` has all of it)_`;
@@ -710,124 +875,6 @@ ${pr.url}`, {
 // src/extensions/factory/factory.ts
 import { existsSync as existsSync7, statSync as statSync4 } from "fs";
 import { join as join6 } from "path";
-
-// src/sdk/factory.ts
-var exports_factory = {};
-__export(exports_factory, {
-  FIXER: () => FIXER,
-  LEVELS: () => LEVELS,
-  RESOLVER: () => RESOLVER,
-  action: () => action,
-  agent: () => agent,
-  atLeast: () => atLeast,
-  defineFactory: () => defineFactory,
-  gate: () => gate,
-  levelOf: () => levelOf,
-  lowerLevel: () => lowerLevel,
-  validate: () => validate,
-  wait: () => wait
-});
-var LEVELS = ["notify", "verify", "merge", "deploy-dev", "deploy-prod"];
-var lowerLevel = (a, b) => LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b;
-var atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
-var FIXER = "fix";
-var RESOLVER = "resolve";
-var defineFactory = (f) => f;
-var agent = (name, opts) => ({
-  kind: "agent",
-  name,
-  ...opts
-});
-var wait = (name, opts = {}) => ({
-  kind: "wait",
-  name,
-  ...opts
-});
-var gate = (name, opts = {}) => ({
-  kind: "gate",
-  name,
-  ...opts
-});
-var action = (name, opts = {}) => ({
-  kind: "action",
-  name,
-  ...opts
-});
-function levelOf(step) {
-  if (step.kind !== "action" || step.name === "notify")
-    return "verify";
-  if (step.name === "merge")
-    return "merge";
-  return step.env === "dev" ? "deploy-dev" : "deploy-prod";
-}
-function helperErrors(key, c, skill, what) {
-  if (c === undefined || c === false)
-    return [];
-  if (typeof c !== "object" || c === null)
-    return [`${key}: an object, or false to turn it off`];
-  const errors = [];
-  if (c.maxRounds !== undefined && !(Number.isInteger(c.maxRounds) && c.maxRounds >= 1))
-    errors.push(`${key}: maxRounds is a whole number of at least 1 (false turns ${what} off)`);
-  if (c.timeoutMinutes !== undefined && !(Number.isFinite(c.timeoutMinutes) && c.timeoutMinutes > 0))
-    errors.push(`${key}: timeoutMinutes is a number above 0`);
-  if (c.skill !== undefined && (typeof c.skill !== "string" || !c.skill.trim()))
-    errors.push(`${key}: skill is a skill name, like ${skill}`);
-  if (c.instructions !== undefined && typeof c.instructions !== "string")
-    errors.push(`${key}: instructions is text`);
-  return errors;
-}
-function validate(f) {
-  const errors = [];
-  if (!Array.isArray(f?.steps) || !f.steps.length)
-    return ["it has no steps"];
-  if (f.autonomy && !LEVELS.includes(f.autonomy))
-    errors.push(`autonomy "${f.autonomy}" isn't one of ${LEVELS.join(", ")}`);
-  errors.push(...helperErrors("fixer", f.fixer, "/remy:fix", "the fixer"));
-  errors.push(...helperErrors("conflicts", f.conflicts, "/remy:resolve", "resolving"));
-  const cx = f.conflicts;
-  if (cx && typeof cx === "object" && cx.strategy !== undefined && !["merge", "rebase"].includes(cx.strategy))
-    errors.push('conflicts: strategy is "merge" or "rebase"');
-  const names = new Set;
-  f.steps.forEach((s, i) => {
-    const at = `step ${i + 1} (${s?.kind} ${s?.name})`;
-    if (!["agent", "wait", "gate", "action"].includes(s?.kind)) {
-      errors.push(`${at}: unknown kind`);
-      return;
-    }
-    if (s.kind === "agent") {
-      if (!s.skill)
-        errors.push(`${at}: needs a skill`);
-      if (names.has(s.name))
-        errors.push(`${at}: another agent step is called "${s.name}"`);
-      if (s.name === FIXER && f.fixer !== false)
-        errors.push(`${at}: "${FIXER}" is the fixer's name`);
-      if (s.name === RESOLVER && f.conflicts !== false)
-        errors.push(`${at}: "${RESOLVER}" is the conflict resolver's name`);
-      if (s.onFail !== undefined && !["fix", "hold", "ask-human", "notify-author"].includes(s.onFail))
-        errors.push(`${at}: onFail is "fix", "hold", "ask-human" or "notify-author"`);
-      names.add(s.name);
-    }
-    if (s.kind === "wait" && !["ci", "deploy"].includes(s.name))
-      errors.push(`${at}: wait is "ci" or "deploy"`);
-    if (s.kind === "action" && !["merge", "deploy", "notify"].includes(s.name))
-      errors.push(`${at}: action is "merge", "deploy" or "notify"`);
-    if (s.kind === "wait" && s.name === "deploy" || s.kind === "action" && s.name === "deploy") {
-      if (!s.env)
-        errors.push(`${at}: needs env`);
-      else if (!f.environments?.[s.env])
-        errors.push(`${at}: no environment "${s.env}" in environments`);
-    }
-    if (s.kind === "action" && s.name === "deploy" && s.env && f.environments?.[s.env] && !f.environments[s.env].deploy)
-      errors.push(`${at}: environment "${s.env}" has no deploy command`);
-  });
-  for (const s of f.steps)
-    if (s.kind === "gate") {
-      for (const v of s.verdicts ?? [])
-        if (!names.has(v))
-          errors.push(`gate ${s.name}: no agent step "${v}"`);
-    }
-  return errors;
-}
 
 // src/extensions/factory/auto-pickup.ts
 var HOUR = 3600000;
@@ -1036,190 +1083,6 @@ function ciOf(rollup) {
   return { ci: failing.length ? "fail" : pending ? "pending" : "pass", failing };
 }
 
-// src/extensions/factory/live.ts
-var GITHUB_ORIGIN = /github\.com[:/](.+?)(\.git)?$/;
-async function run(cmd, cwd, timeout) {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", timeout });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { ok: code === 0, out: out.trim(), err: err.trim() };
-}
-async function prDetail(url) {
-  const r = await run([
-    "gh",
-    "pr",
-    "view",
-    url,
-    "--json",
-    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,mergeable,mergeStateStatus"
-  ]);
-  if (!r.ok)
-    return;
-  const j = JSON.parse(r.out);
-  const files = (j.files ?? []).map((f) => f.path);
-  const { ci, failing } = ciOf(j.statusCheckRollup);
-  return {
-    state: j.state,
-    draft: !!j.isDraft,
-    review: j.reviewDecision ?? "",
-    ci,
-    failing,
-    head: j.headRefOid,
-    lines: (j.additions ?? 0) + (j.deletions ?? 0),
-    files,
-    allFiles: files.length >= (j.changedFiles ?? 0),
-    mergeSha: j.mergeCommit?.oid,
-    base: j.baseRefName,
-    mergeable: j.mergeable,
-    mergeState: j.mergeStateStatus
-  };
-}
-async function mergePr(url, head, method) {
-  const r = await run(["gh", "pr", "merge", url, `--${method}`, "--match-head-commit", head]);
-  return { ok: r.ok, out: r.err || r.out };
-}
-var RUNNING = new Set(["QUEUED", "PENDING", "WORKING", "STATUS_UNKNOWN"]);
-function buildOf(builds) {
-  const ok = builds.find((b) => b.status === "SUCCESS");
-  if (ok)
-    return { status: "success", id: ok.id };
-  const running = builds.find((b) => RUNNING.has(b.status));
-  if (running)
-    return { status: "running", id: running.id };
-  const failed = builds.sort((a, b) => (b.createTime ?? "").localeCompare(a.createTime ?? ""))[0];
-  return failed ? { status: "failed", id: failed.id, detail: failed.status.toLowerCase() } : { status: "none" };
-}
-async function cloudBuild(sha, e) {
-  if (!e.project)
-    return { status: "error", detail: "the environment has no Cloud Build project" };
-  const filter = `substitutions.COMMIT_SHA="${sha}"${e.trigger ? ` AND buildTriggerId="${e.trigger}"` : ""}`;
-  const cmd = [
-    "gcloud",
-    "builds",
-    "list",
-    "--project",
-    e.project,
-    "--filter",
-    filter,
-    "--format",
-    "json(id,status,createTime)",
-    "--limit",
-    "10"
-  ];
-  if (e.region)
-    cmd.push("--region", e.region);
-  const r = await run(cmd);
-  if (!r.ok)
-    return { status: "error", detail: r.err.split(`
-`).find((l) => l.startsWith("ERROR")) ?? r.err.split(`
-`)[0] };
-  return buildOf(JSON.parse(r.out || "[]"));
-}
-var shell = (command, sha, cwd) => run(["sh", "-c", command.replaceAll("{sha}", sha)], cwd);
-async function deployed(sha, e, cwd) {
-  if (e.detector === "command") {
-    if (!e.check)
-      return { status: "error", detail: "the environment has no check command" };
-    return (await shell(e.check, sha, cwd)).ok ? { status: "success" } : { status: "running" };
-  }
-  return cloudBuild(sha, e);
-}
-async function deploy(sha, e, cwd) {
-  const r = await shell(e.deploy, sha, cwd);
-  return { ok: r.ok, out: r.err || r.out };
-}
-function repoRootOf(cwd) {
-  try {
-    const r = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      cwd,
-      stdout: "pipe",
-      stderr: "ignore"
-    });
-    const common = r.exitCode === 0 ? r.stdout.toString().trim() : "";
-    return common.endsWith("/.git") ? dirname2(common) : cwd;
-  } catch {
-    return cwd;
-  }
-}
-function readReports() {
-  try {
-    return readFileSync3(PATHS.reports, "utf8").split(`
-`).filter(Boolean).flatMap((l) => {
-      try {
-        return [JSON.parse(l)];
-      } catch {
-        return [];
-      }
-    });
-  } catch {
-    return [];
-  }
-}
-function appendReport(r) {
-  ensureDir();
-  appendFileSync(PATHS.reports, `${JSON.stringify({ ...r, at: Date.now() })}
-`, { mode: 384 });
-}
-async function headOf(url) {
-  const r = await run(["gh", "pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid"]);
-  return r.ok ? r.out : undefined;
-}
-var GH_TIMEOUT = 120000;
-async function ghLogin() {
-  const r = await run(["gh", "api", "user", "--jq", ".login"], undefined, GH_TIMEOUT);
-  if (!r.ok || !r.out)
-    throw new Error(`gh api user: ${r.err.slice(0, 200) || "no login"}`);
-  return r.out;
-}
-async function openPrs(repo, author) {
-  const fields = "url,number,title,createdAt,isDraft,headRefName,headRefOid";
-  const cmd = ["gh", "pr", "list", "-R", repo, "--author", author, "--state", "open", "--limit", "100"];
-  const r = await run([...cmd, "--json", fields], undefined, GH_TIMEOUT);
-  if (!r.ok)
-    throw new Error(`gh pr list -R ${repo}: ${r.err.slice(0, 200)}`);
-  return JSON.parse(r.out || "[]");
-}
-function githubOf(root) {
-  const r = Bun.spawnSync(["git", "remote", "get-url", "origin"], { cwd: root, stdout: "pipe", stderr: "ignore" });
-  return r.exitCode === 0 ? r.stdout.toString().trim().match(GITHUB_ORIGIN)?.[1] : undefined;
-}
-var livePickup = {
-  now: Date.now,
-  login: ghLogin,
-  openPrs,
-  github: githubOf,
-  disabled: () => existsSync5(PATHS.autoPickupDisabled),
-  watcherPicked: () => readJson(PATHS.autoPickupWatcher, {}).enrolled ?? [],
-  enroll: appendReport
-};
-
-// src/extensions/factory/load.ts
-import { existsSync as existsSync6, statSync as statSync3 } from "fs";
-import { join as join5 } from "path";
-var registered = false;
-function registerModule() {
-  if (registered)
-    return;
-  registered = true;
-  Bun.plugin({
-    name: "remy-factory",
-    setup: (build) => void build.module("remy/factory", () => ({ exports: { ...exports_factory }, loader: "object" }))
-  });
-}
-async function loadFactory(root) {
-  const path = join5(root, ".remy", "factory.ts");
-  if (!existsSync6(path))
-    return { mtime: 0 };
-  const mtime = statSync3(path).mtimeMs;
-  registerModule();
-  try {
-    const f = (await import(`${path}?v=${mtime}`)).default;
-    const errors = validate(f);
-    return errors.length ? { error: errors.join("; "), mtime } : { factory: f, mtime };
-  } catch (e) {
-    return { error: String(e?.message ?? e), mtime };
-  }
-}
-
 // src/extensions/factory/pipeline.ts
 function mergeability(d) {
   if (d.mergeable === "CONFLICTING" || d.mergeState === "DIRTY")
@@ -1270,15 +1133,22 @@ function unknownWait(run, d, now) {
   return true;
 }
 var resync = (run) => `If the push is rejected because the branch moved, never force it. Right after you check out, note the head (\`git rev-parse HEAD\`). Then \`git fetch origin ${run.branch}\`, replay your own commits onto it (\`git rebase --onto origin/${run.branch} <the head you noted> HEAD\`; if your commits include a merge commit, don't rebase, since that drops the merge: merge the moved branch in with \`git merge origin/${run.branch}\` and resolve by intent), run the checks again on the result, and push again. After three rejected tries, stop and report \`fail\`, saying the branch keeps moving.`;
+var maxFixRounds = (step) => step.maxRounds ?? 3;
+var isFinalCheck = (run, step) => step.repeat === "until-clean" && run.round > maxFixRounds(step);
+function roundsOf(run, step) {
+  if (step.repeat !== "until-clean")
+    return "";
+  const most = maxFixRounds(step);
+  return isFinalCheck(run, step) ? `, round ${run.round}, the final check after ${most} rounds of fixes. This last round checks the fixes the earlier rounds pushed: if you still fix something, report \`fixed\` as usual, but a person decides instead of another round` : `, round ${run.round} of at most ${most}`;
+}
 function agentPrompt(run, step, f) {
   const n = run.number;
   const env = step.env ? f.environments?.[step.env] : undefined;
   const afterMerge = !!run.mergeSha;
-  const rounds = step.repeat === "until-clean" ? `, round ${run.round} of at most ${step.maxRounds ?? 3}` : "";
   return [
     `${step.skill}${step.instructions ? ` ${step.instructions}` : ""}`,
     "",
-    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${rounds}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
+    `You are the "${step.name}" step of Remy's factory for ${run.pr} ("${run.title}") in ${run.repo}${roundsOf(run, step)}. You didn't write this change: look for what's wrong with it, don't set out to confirm it works.`,
     ...run.about ? [`What it is for: ${run.about}`] : [],
     ...step.env ? [
       `It is deployed to ${step.env}${env?.url ? ` (${env.url})` : ""}${run.mergeSha ? ` as ${run.mergeSha}` : ""}: check it there.`
@@ -1290,7 +1160,7 @@ function agentPrompt(run, step, f) {
     `  remy report ${step.name} pass --pr ${run.pr} --summary "<one line>"`,
     `  remy report ${step.name} fail --pr ${run.pr} --summary "<one line: what is wrong, for a person to decide>"`,
     ...afterMerge ? [] : [
-      `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; a fresh agent checks again)`
+      `  remy report ${step.name} fixed --pr ${run.pr} --summary "<one line: what you fixed>"   (you pushed fixes; ${isFinalCheck(run, step) ? "a person decides what happens next" : "a fresh agent checks again"})`
     ]
   ].join(`
 `);
@@ -1374,6 +1244,7 @@ function next(run, now, to = run.step + 1) {
     since: now,
     stepSince: now,
     unknownSince: undefined,
+    awaitsCi: undefined,
     reason: undefined,
     ask: undefined
   });
@@ -1408,10 +1279,12 @@ var ciFails = (run, f, env, d, what = "CI fails") => fixable(run, f) ? fix(run, 
 var resolvable = (run, f) => f.conflicts !== false && !run.mergeSha;
 function conflicted(run, f, env, d) {
   run.base = d.base ?? run.base;
-  if (mergeability(d) !== "conflict" || !resolvable(run, f))
+  if (!conflicts(run, d) || !resolvable(run, f))
     return;
   return resolve4(run, f, env);
 }
+var tips = (d) => d.baseHead ? `${d.head}..${d.baseHead}` : undefined;
+var conflicts = (run, d) => mergeability(d) === "conflict" && (!run.upToDate || run.upToDate !== tips(d));
 async function beforeAgent(run, f, env) {
   const d = await env.pr(run.pr);
   if (!d)
@@ -1432,6 +1305,7 @@ ${run.pr}`).catch(() => {});
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` (after ${most} resolutions)`);
   }
   run.resolves = round;
+  run.resolverRan = false;
   enter(run, "resolving", now, `conflicts with ${run.base ? `\`${run.base}\`` : "its base"}`);
   await env.notify(run, `\uD83D\uDD00 ${on}; a resolver brings it up to date (${round} of ${most})
 ${run.pr}`).catch(() => {});
@@ -1466,16 +1340,8 @@ async function stepOnce(run, f, autonomy, env) {
   const now = env.now();
   if (run.stage === "done")
     return false;
-  if (run.stage === "held") {
-    const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
-    if (retry && retry.at > run.since) {
-      run.urgent = false;
-      run.fixes = 0;
-      run.resolves = 0;
-      return next(run, now, run.step);
-    }
-    return mergedByHand(run, f, env);
-  }
+  if (run.stage === "held")
+    return held(run, f, env, now);
   if (run.stage === "asking") {
     if (await mergedByHand(run, f, env))
       return true;
@@ -1528,6 +1394,38 @@ async function stepOnce(run, f, autonomy, env) {
     return gateStep(run, step, f, env);
   return actionStep(run, step, f, env);
 }
+async function held(run, f, env, now) {
+  const retry = env.reports().findLast((r) => r.pr === run.pr && r.kind === "retry");
+  if (retry && retry.at > run.since) {
+    run.urgent = false;
+    run.fixes = 0;
+    run.resolves = 0;
+    return next(run, now, run.step);
+  }
+  if (await mergedByHand(run, f, env))
+    return true;
+  if (!await lateVerdict(run, f, env))
+    return false;
+  enter(run, "agent", now);
+  return true;
+}
+async function lateVerdict(run, f, env) {
+  const step = f.steps[run.step];
+  const agent = run.agent;
+  if (step?.kind !== "agent" || !agent)
+    return false;
+  const silent = run.reason?.startsWith(`${step.name} (${agent.name}) `) && run.reason.endsWith(" without reporting");
+  const report = silent ? agentReport(run, step, agent, env) : undefined;
+  if (!report)
+    return false;
+  if (run.mergeSha)
+    return true;
+  if (report.verdict === "pass" && report.head && report.head !== run.head)
+    return false;
+  const d = await env.pr(run.pr);
+  return !d || d.state === "OPEN";
+}
+var agentReport = (run, step, agent, env) => env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
 async function awaitingFix(run, f, env) {
   const now = env.now();
   const d = await env.pr(run.pr);
@@ -1535,16 +1433,19 @@ async function awaitingFix(run, f, env) {
     return false;
   if (d.state !== "OPEN")
     return closed(run, d, f, env);
-  const last = run.reports.at(-1)?.step;
+  const last = run.reports.findLast((r) => r.verdict === "fixed")?.step;
   const by = last === FIXER ? "the fixer" : last === RESOLVER ? "the resolver" : last ?? "an agent";
-  if (d.head === run.head)
+  if (d.head === run.head && !run.awaitsCi)
     return now - run.since > PUSH_WAIT_MS ? hold(run, now, `${by} said it pushed fixes, but the PR didn't change`) : false;
   const c = conflicted(run, f, env, d);
-  if (c)
+  if (c) {
+    run.awaitsCi = true;
     return c;
+  }
   if (d.ci === "pending")
     return false;
   run.head = d.head;
+  run.awaitsCi = undefined;
   if (d.ci === "fail")
     return ciFails(run, f, env, d, `CI fails after ${by}'s fixes`);
   enter(run, "running", now);
@@ -1569,7 +1470,7 @@ ${run.pr}`;
 async function reportOf(run, step, env) {
   const now = env.now();
   const agent = run.agent;
-  const report = env.reports().findLast((r) => r.pr === run.pr && r.step === step.name && !r.kind && r.at >= agent.startedAt);
+  const report = agentReport(run, step, agent, env);
   if (!report) {
     const status = await env.agentStatus(agent);
     const minutes = step.timeoutMinutes ?? 60;
@@ -1618,6 +1519,7 @@ async function resolving(run, f, env) {
   const now = env.now();
   if (!run.agent)
     return startResolver(run, step, f, env, now);
+  const checked = run.agent.tips;
   const report = await reportOf(run, step, env);
   if (!report)
     return await overtaken(run, f, env) ?? false;
@@ -1625,12 +1527,19 @@ async function resolving(run, f, env) {
   if (report.verdict === "fail")
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` need your call: ${report.summary ?? ""}`);
   if (report.verdict === "pass") {
-    enter(run, "running", now);
-    return true;
+    if (checked) {
+      run.upToDate = checked;
+      run.resolves = (run.resolves ?? 1) - 1;
+    }
+    return resume(run, now);
   }
   next(run, now, 0);
   enter(run, "awaiting-fix", now);
   return false;
+}
+function resume(run, now) {
+  enter(run, run.awaitsCi ? "awaiting-fix" : "running", now);
+  return true;
 }
 async function startResolver(run, step, f, env, now) {
   const d = await env.pr(run.pr);
@@ -1642,9 +1551,10 @@ async function startResolver(run, step, f, env, now) {
   run.base = d.base ?? run.base;
   if (unknownWait(run, d, now))
     return false;
-  if (mergeability(d) === "clean") {
-    enter(run, "running", now);
-    return true;
+  if (!conflicts(run, d)) {
+    if (!run.resolverRan)
+      run.resolves = (run.resolves ?? 1) - 1;
+    return resume(run, now);
   }
   const waits = await resolverWaits(run, env);
   if (waits) {
@@ -1655,17 +1565,28 @@ async function startResolver(run, step, f, env, now) {
     return false;
   run.reason = `conflicts with \`${run.base ?? "its base"}\``;
   await start(run, env, step, resolvePrompt(run, step, f));
+  run.agent.tips = tips(d);
+  run.resolverRan = true;
   return false;
 }
 async function resolverWaits(run, env) {
   const below = env.runs().find((r) => r !== run && r.repo === run.repo && !!run.base && r.branch === run.base && isActive(r));
   if (below) {
     const b = below.stage === "resolving" ? undefined : await env.pr(below.pr);
-    if (!b || b.state === "OPEN" && mergeability(b) !== "clean")
+    if (!b || b.state === "OPEN" && (mergeability(b) === "unknown" || conflicts(below, b)))
       return `#${below.number} below it to be brought up to date first`;
   }
   const busy = await stillWorking(run, env);
   return busy.length ? `${busy.join(", ")} to stop working on it` : undefined;
+}
+function stepFixed(run, step, now, summary) {
+  if (step.repeat !== "until-clean")
+    return next(run, now);
+  if (isFinalCheck(run, step))
+    return hold(run, now, `${step.name} still fixing after ${maxFixRounds(step)} rounds and a final check: ${summary}`);
+  run.round++;
+  enter(run, "awaiting-fix", now);
+  return false;
 }
 async function agentStep(run, step, f, env) {
   const now = env.now();
@@ -1689,15 +1610,8 @@ async function agentStep(run, step, f, env) {
     await env.notify(run, verdictText(run, step.name, report)).catch(() => {});
   if (report.verdict === "pass")
     return next(run, now);
-  if (report.verdict === "fixed") {
-    if (step.repeat !== "until-clean")
-      return next(run, now);
-    if (run.round >= (step.maxRounds ?? 3))
-      return hold(run, now, `${step.name} still fixing after ${run.round} rounds: ${summary}`);
-    run.round++;
-    enter(run, "awaiting-fix", now);
-    return false;
-  }
+  if (report.verdict === "fixed")
+    return stepFixed(run, step, now, summary);
   if (onFail === "ask-human")
     return ask(run, env, "continue", `${step.name} for #${run.number} ${run.title} says: ${summary}. Go on anyway? Reply yes, or no to stop here.`);
   if (onFail === "notify-author") {
@@ -1852,6 +1766,201 @@ function closed(run, d, f, env) {
   return false;
 }
 
+// src/extensions/factory/live.ts
+var GITHUB_ORIGIN = /github\.com[:/](.+?)(\.git)?$/;
+async function run(cmd, cwd, timeout) {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", timeout });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { ok: code === 0, out: out.trim(), err: err.trim() };
+}
+async function prDetail(url) {
+  const r = await run([
+    "gh",
+    "pr",
+    "view",
+    url,
+    "--json",
+    "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,additions,deletions,files,changedFiles,mergeCommit,baseRefName,mergeable,mergeStateStatus"
+  ]);
+  if (!r.ok)
+    return;
+  const j = JSON.parse(r.out);
+  const files = (j.files ?? []).map((f) => f.path);
+  const { ci, failing } = ciOf(j.statusCheckRollup);
+  const d = {
+    state: j.state,
+    draft: !!j.isDraft,
+    review: j.reviewDecision ?? "",
+    ci,
+    failing,
+    head: j.headRefOid,
+    lines: (j.additions ?? 0) + (j.deletions ?? 0),
+    files,
+    allFiles: files.length >= (j.changedFiles ?? 0),
+    mergeSha: j.mergeCommit?.oid,
+    base: j.baseRefName,
+    mergeable: j.mergeable,
+    mergeState: j.mergeStateStatus
+  };
+  if (mergeability(d) === "conflict")
+    d.baseHead = await branchTip(url, j.baseRefName);
+  return d;
+}
+async function branchTip(prUrl, branch) {
+  const { hostname, pathname } = new URL(prUrl);
+  const [, owner, repo] = pathname.split("/");
+  const ref = branch.split("/").map(encodeURIComponent).join("/");
+  const path = `repos/${owner}/${repo}/git/ref/heads/${ref}`;
+  const r = await run(["gh", "api", "--hostname", hostname, path, "--jq", ".object.sha"]);
+  return r.ok && r.out || undefined;
+}
+async function mergePr(url, head, method) {
+  const r = await run(["gh", "pr", "merge", url, `--${method}`, "--match-head-commit", head]);
+  return { ok: r.ok, out: r.err || r.out };
+}
+var RUNNING = new Set(["QUEUED", "PENDING", "WORKING", "STATUS_UNKNOWN"]);
+function buildOf(builds) {
+  const ok = builds.find((b) => b.status === "SUCCESS");
+  if (ok)
+    return { status: "success", id: ok.id };
+  const running = builds.find((b) => RUNNING.has(b.status));
+  if (running)
+    return { status: "running", id: running.id };
+  const failed = builds.sort((a, b) => (b.createTime ?? "").localeCompare(a.createTime ?? ""))[0];
+  return failed ? { status: "failed", id: failed.id, detail: failed.status.toLowerCase() } : { status: "none" };
+}
+async function cloudBuild(sha, e) {
+  if (!e.project)
+    return { status: "error", detail: "the environment has no Cloud Build project" };
+  const filter = `substitutions.COMMIT_SHA="${sha}"${e.trigger ? ` AND buildTriggerId="${e.trigger}"` : ""}`;
+  const cmd = [
+    "gcloud",
+    "builds",
+    "list",
+    "--project",
+    e.project,
+    "--filter",
+    filter,
+    "--format",
+    "json(id,status,createTime)",
+    "--limit",
+    "10"
+  ];
+  if (e.region)
+    cmd.push("--region", e.region);
+  const r = await run(cmd);
+  if (!r.ok)
+    return { status: "error", detail: r.err.split(`
+`).find((l) => l.startsWith("ERROR")) ?? r.err.split(`
+`)[0] };
+  return buildOf(JSON.parse(r.out || "[]"));
+}
+var shell = (command, sha, cwd) => run(["sh", "-c", command.replaceAll("{sha}", sha)], cwd);
+async function deployed(sha, e, cwd) {
+  if (e.detector === "command") {
+    if (!e.check)
+      return { status: "error", detail: "the environment has no check command" };
+    return (await shell(e.check, sha, cwd)).ok ? { status: "success" } : { status: "running" };
+  }
+  return cloudBuild(sha, e);
+}
+async function deploy(sha, e, cwd) {
+  const r = await shell(e.deploy, sha, cwd);
+  return { ok: r.ok, out: r.err || r.out };
+}
+function repoRootOf(cwd) {
+  try {
+    const r = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd,
+      stdout: "pipe",
+      stderr: "ignore"
+    });
+    const common = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+    return common.endsWith("/.git") ? dirname2(common) : cwd;
+  } catch {
+    return cwd;
+  }
+}
+function readReports() {
+  try {
+    return readFileSync3(PATHS.reports, "utf8").split(`
+`).filter(Boolean).flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+function appendReport(r) {
+  ensureDir();
+  appendFileSync(PATHS.reports, `${JSON.stringify({ ...r, at: Date.now() })}
+`, { mode: 384 });
+}
+async function headOf(url) {
+  const r = await run(["gh", "pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid"]);
+  return r.ok ? r.out : undefined;
+}
+var GH_TIMEOUT = 120000;
+async function ghLogin() {
+  const r = await run(["gh", "api", "user", "--jq", ".login"], undefined, GH_TIMEOUT);
+  if (!r.ok || !r.out)
+    throw new Error(`gh api user: ${r.err.slice(0, 200) || "no login"}`);
+  return r.out;
+}
+async function openPrs(repo, author) {
+  const fields = "url,number,title,createdAt,isDraft,headRefName,headRefOid";
+  const cmd = ["gh", "pr", "list", "-R", repo, "--author", author, "--state", "open", "--limit", "100"];
+  const r = await run([...cmd, "--json", fields], undefined, GH_TIMEOUT);
+  if (!r.ok)
+    throw new Error(`gh pr list -R ${repo}: ${r.err.slice(0, 200)}`);
+  return JSON.parse(r.out || "[]");
+}
+function githubOf(root) {
+  const r = Bun.spawnSync(["git", "remote", "get-url", "origin"], { cwd: root, stdout: "pipe", stderr: "ignore" });
+  return r.exitCode === 0 ? r.stdout.toString().trim().match(GITHUB_ORIGIN)?.[1] : undefined;
+}
+var livePickup = {
+  now: Date.now,
+  login: ghLogin,
+  openPrs,
+  github: githubOf,
+  disabled: () => existsSync5(PATHS.autoPickupDisabled),
+  watcherPicked: () => readJson(PATHS.autoPickupWatcher, {}).enrolled ?? [],
+  enroll: appendReport
+};
+
+// src/extensions/factory/load.ts
+import { existsSync as existsSync6, statSync as statSync3 } from "fs";
+import { join as join5 } from "path";
+var registered = false;
+function registerModule() {
+  if (registered)
+    return;
+  registered = true;
+  Bun.plugin({
+    name: "remy-factory",
+    setup: (build) => void build.module("remy/factory", () => ({ exports: { ...exports_factory }, loader: "object" }))
+  });
+}
+async function loadFactory(root) {
+  const path = join5(root, ".remy", "factory.ts");
+  if (!existsSync6(path))
+    return { mtime: 0 };
+  const mtime = statSync3(path).mtimeMs;
+  registerModule();
+  try {
+    const f = (await import(`${path}?v=${mtime}`)).default;
+    const errors = validate(f);
+    return errors.length ? { error: errors.join("; "), mtime } : { factory: f, mtime };
+  } catch (e) {
+    return { error: String(e?.message ?? e), mtime };
+  }
+}
+
 // src/extensions/factory/factory.ts
 var LIMIT_NOTICE = /^(You've hit your\b[^.\n]{0,40}\blimit\b|Claude AI usage limit reached|API Error: (429\b|.*\brate.?limit))/i;
 var endedOnUsageLimit = (last = "") => {
@@ -1863,6 +1972,10 @@ var BACKOFF_MS = 30 * 60000;
 var KEEP_MS = 7 * 24 * 3600000;
 var isReady = (s) => !s.role && !!s.pr?.head && s.pr.state === "OPEN" && !s.pr.draft && s.pr.ci !== "fail" && s.pr.review !== "CHANGES_REQUESTED" && s.status !== "busy";
 var isOrphan = (s, current) => s.role === "factory" && !current.has(s.name);
+var hasSeen = (run, head) => {
+  const last = run.reports.at(-1);
+  return run.head === head || last?.verdict === "fixed" && last.head === head;
+};
 var factory_default = (remy) => createFactory()(remy);
 var createFactory = (world = {}, pickup = {}) => (remy) => {
   const trusted = new Map(remy.trustedRepos().map((r) => [r.root, r.repo]));
@@ -1893,14 +2006,21 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   const autonomy = (f) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
   const label = (r) => `factory:${r.repo.split("/").pop()}#${r.number}`;
   const pendingAsks = new Map;
+  const withdraw = (run) => {
+    pendingAsks.get(run.pr)?.abort();
+    pendingAsks.delete(run.pr);
+  };
   function ask(run, question) {
+    withdraw(run);
+    const asked = run.ask;
     const ctl = new AbortController;
     pendingAsks.set(run.pr, ctl);
-    remy.ask(question, { session: label(run), workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
+    const session = `${label(run)}@${run.since.toString(36)}`;
+    remy.ask(question, { session, workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
       if (pendingAsks.get(run.pr) === ctl)
         pendingAsks.delete(run.pr);
       const r = runs[run.pr];
-      if (!r?.ask || r.ask.answer !== undefined)
+      if (!r?.ask || r.ask !== asked || r.ask.answer !== undefined)
         return;
       if (r.ask.purpose === "fix" && YES.test(answer)) {
         const failed = r.reports.findLast((x) => x.verdict === "fail");
@@ -1910,7 +2030,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
         });
         await remy.post(`Started *${spawned.name}* on a fix for #${r.number}.`, { workspace: r.workspace });
       }
-      r.ask.answer = answer;
+      asked.answer = answer;
       save();
     }).catch((e) => {
       if (pendingAsks.get(run.pr) === ctl)
@@ -1934,9 +2054,11 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
           prompt,
           role: "factory",
           pr: run.pr,
-          worktree: true
+          worktree: true,
+          step: step.name,
+          models: loaded.get(run.repoDir)?.factory?.models
         });
-        return { name: r.name, id: r.id };
+        return { name: r.name, id: r.id, model: r.model, effort: r.effort };
       } catch (e) {
         if (spawnHitUsageLimit(String(e?.message)))
           backoffUntil = Date.now() + BACKOFF_MS;
@@ -1953,11 +2075,10 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   };
   function syncWaitingList(run) {
     const base = { key: run.pr, label: run.session, session: run.session, workspace: run.workspace, url: run.pr };
-    if (run.stage === "done") {
-      pendingAsks.get(run.pr)?.abort();
-      pendingAsks.delete(run.pr);
+    if (run.stage !== "asking")
+      withdraw(run);
+    if (run.stage === "done")
       return remy.waitingList.remove(run.pr);
-    }
     if (run.stage === "held")
       return remy.waitingList.add({
         ...base,
@@ -2010,7 +2131,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
       for (const s of remy.sessions().filter(isReady)) {
         const pr = s.pr;
         const had = runs[pr.url];
-        if (had && (isActive(had) || had.head === pr.head))
+        if (had && (isActive(had) || hasSeen(had, pr.head)))
           continue;
         const root = repoRootOf(s.cwd);
         await startRun({
@@ -2784,25 +2905,47 @@ class Fanout {
       return live;
     return live.filter((k) => k === this.main || opts.expect_reply || parts[k]);
   }
+  async deliver(what, to, send) {
+    let error;
+    for (const group of [to, this.kinds.filter((k) => !to.includes(k))]) {
+      let taken = false;
+      for (const k of group) {
+        try {
+          await send(k, this.members.get(k));
+          taken = true;
+        } catch (e) {
+          error ??= e;
+          this.log(`${what} failed`, k, e?.message ?? e);
+        }
+      }
+      if (taken)
+        return;
+    }
+    throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+  }
   async post(text, opts = {}) {
     const parts = opts.thread ? decodeId(opts.thread) : {};
     const out = {};
-    let error;
-    for (const k of this.targets(opts, parts)) {
-      try {
-        out[k] = await this.members.get(k).post(text, { ...opts, thread: parts[k] });
-      } catch (e) {
-        error ??= e;
-        this.log("post failed", k, e?.message ?? e);
-      }
-    }
-    if (!Object.keys(out).length)
-      throw error ?? new Error(`no app of workspace "${this.workspace}" took the message`);
+    await this.deliver("post", this.targets(opts, parts), async (k, m) => {
+      out[k] = await m.post(text, { ...opts, thread: parts[k] });
+    });
     return encodeId(out);
   }
   async update(id, text) {
-    for (const [k, part] of Object.entries(decodeId(id)))
-      await this.members.get(k)?.update(part, text);
+    const errors = [];
+    const failed = [];
+    for (const [k, part] of Object.entries(decodeId(id))) {
+      try {
+        await this.members.get(k)?.update(part, text);
+      } catch (e) {
+        const why = e?.message ?? e;
+        this.log("update failed", k, why);
+        errors.push(e);
+        failed.push(`not edited in ${messengerLabel(k)} (${why})`);
+      }
+    }
+    if (errors.length)
+      throw new AggregateError(errors, failed.join("; "));
   }
   async pin(id) {
     for (const [k, part] of Object.entries(decodeId(id)))
@@ -2810,8 +2953,7 @@ class Fanout {
   }
   async askPermission(p) {
     const to = this.mode === "follow" ? this.targets({}, {}) : this.kinds;
-    for (const k of to)
-      await this.members.get(k).askPermission(p);
+    await this.deliver("permission prompt", to, (_, m) => m.askPermission(p));
   }
   answered(session) {
     for (const m of this.members.values())
@@ -2956,7 +3098,7 @@ class Slack {
     });
     const body = await res.json();
     if (!body.ok)
-      throw new SlackError("auth.test", body.error);
+      throw new SlackError("auth.test", body.error ?? `http ${res.status}`);
     return {
       userId: body.user_id,
       scopes: (res.headers.get("x-oauth-scopes") ?? "").split(",").map((s) => s.trim()).filter(Boolean)
@@ -3032,6 +3174,8 @@ class SlackError extends Error {
     this.retryAfter = retryAfter;
   }
 }
+var TRANSIENT = /^(ratelimited|rate_limited|internal_error|fatal_error|service_unavailable|request_timeout|http (429|5\d\d))$/;
+var isTransient = (e) => !(e instanceof SlackError) || TRANSIENT.test(e.code);
 
 // src/messengers/slack/task.ts
 var taskId = (channel, ts) => `${channel}-${ts.replace(".", "-")}`;
@@ -3168,10 +3312,6 @@ class ChannelWatcher {
       await this.scanChannel(ch);
     if (!this.reactionsOff)
       await this.scanReactions();
-    const old = Date.now() - 14 * 24 * 3600000;
-    for (const [k, at] of Object.entries(state.handled))
-      if (at < old)
-        delete state.handled[k];
   }
   async scanChannel(ch) {
     const msgs = await this.slack.recent(ch.id, 100);
@@ -3210,6 +3350,8 @@ class ChannelWatcher {
     try {
       items = await this.slack.reactedBy(this.opts.me, 20);
     } catch (e) {
+      if (isTransient(e))
+        return this.opts.log("reactions.list failed, the next look retries it:", e?.message ?? e);
       this.reactionsOff = true;
       this.opts.log("reactions.list unavailable; the emoji trigger works on top-level messages only:", e?.message ?? e);
       return;
@@ -3448,14 +3590,24 @@ Reply \`yes ${p.request_id}\` or \`no ${p.request_id}\``, {
   }
   botUserId = "";
   watcher;
-  async startWatching() {
-    let me;
-    try {
-      me = await this.slack.whoami();
-    } catch (e) {
-      this.log("auth.test failed", e?.message ?? e);
-      return;
+  async whoami() {
+    for (;; ) {
+      try {
+        return await this.slack.whoami();
+      } catch (e) {
+        this.log("auth.test failed", e?.message ?? e);
+        if (!isTransient(e)) {
+          await this.sink.push("system", `Slack refused the bot token of workspace "${this.workspace}": ${e?.message ?? e}. Its channels aren't watched. Tell the user in this terminal to run \`remy setup ${this.workspace}\`, then \`remy start\`.`);
+          return;
+        }
+      }
+      await Bun.sleep(30000);
     }
+  }
+  async startWatching() {
+    const me = await this.whoami();
+    if (!me)
+      return;
     this.botUserId = me.userId;
     const missing = ["channels:read", "groups:read", "channels:history", "groups:history"].filter((s) => !me.scopes.includes(s));
     if (missing.length === 4)
@@ -3592,9 +3744,9 @@ async function slackChecks(workspace, settings) {
   const token = readToken(workspace, "slack-bot");
   out.push({ label: "Slack bot token", ok: !!token, hint: fix });
   if (token) {
-    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e) }));
+    const who = await new Slack(token).whoami().catch((e) => ({ error: String(e?.message ?? e), unreachable: isTransient(e) }));
     if ("error" in who)
-      out.push({ label: "Slack bot token works", ok: false, hint: who.error });
+      out.push({ label: "Slack bot token works", ok: false, hint: who.error, optional: who.unreachable });
     else {
       const lacks = (want) => want.filter((s) => !who.scopes.includes(s));
       const dm = lacks(DM_SCOPES);
@@ -4304,8 +4456,8 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 }
 
 // src/sessions/events.ts
-import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, statSync as statSync5, writeFileSync as writeFileSync3 } from "fs";
-var MAX_BYTES = 5 * 1024 * 1024;
+import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync5, writeFileSync as writeFileSync3 } from "fs";
+var MAX_BYTES = 10 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
   ensureDir();
@@ -4319,9 +4471,11 @@ function rotate() {
       return;
     const lines = readFileSync4(PATHS.events, "utf8").trimEnd().split(`
 `);
-    writeFileSync3(PATHS.events, `${lines.slice(-KEEP_LINES).join(`
+    const tmp = `${PATHS.events}.${process.pid}.tmp`;
+    writeFileSync3(tmp, `${lines.slice(-KEEP_LINES).join(`
 `)}
 `, { mode: 384 });
+    renameSync2(tmp, PATHS.events);
   } catch {}
 }
 var readEvents = () => readJsonl(PATHS.events);
@@ -4613,8 +4767,7 @@ function noteSession(spawned, sessionId, transcript) {
 
 // src/sessions/snapshot.ts
 var NO_PR_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk", GITBUTLER_WORKSPACE]);
-async function takeSnapshot() {
-  const config = loadConfig();
+async function takeSnapshot(config = loadConfig()) {
   const spawned = readJson(PATHS.spawned, {});
   const nicknames = readJson(PATHS.nicknames, {});
   const agents = (await listAgents()).filter((a) => a.name !== config.coordinatorName && !spawnedEntry(spawned, a.name, a.sessionId)?.merged);
@@ -4635,6 +4788,8 @@ async function takeSnapshot() {
       startedAt: a.startedAt,
       spawned: !!spawn,
       role: spawn?.role,
+      model: spawn?.model,
+      effort: spawn?.effort,
       about: aboutOf(spawn?.task) ?? nicknames[a.sessionId]?.about,
       repo: git.repo,
       branch,
@@ -4695,9 +4850,9 @@ function diff(prev, next) {
       add(p, "ended", p.pr ? `last PR ${prLabel(p.pr)}` : "session closed");
   return changes;
 }
-async function snapshotDiff() {
+async function snapshotDiff(config) {
   const prev = readJson(PATHS.snapshot, undefined);
-  const snapshot = await takeSnapshot();
+  const snapshot = await takeSnapshot(config);
   writeJson(PATHS.snapshot, snapshot);
   return { snapshot, changes: diff(prev, snapshot), first: !prev };
 }
@@ -4731,6 +4886,33 @@ function formatMerged(spawned) {
 // src/sessions/spawn.ts
 import { existsSync as existsSync9 } from "fs";
 import { basename as basename2, join as join9 } from "path";
+
+// src/shared/models.ts
+var JUDGMENT = { model: "opus", effort: "high" };
+var CHECKS = { model: "opus", effort: "medium" };
+var CHORE = { model: "sonnet", effort: "medium" };
+var DEFAULT_MODELS = {
+  implement: JUDGMENT,
+  fix: JUDGMENT,
+  review: JUDGMENT,
+  verify: CHECKS,
+  "verify-local": CHECKS,
+  "verify-dev": CHECKS,
+  resolve: CHORE,
+  coordinator: CHORE,
+  default: JUDGMENT
+};
+function sessionModel(step, ...layers) {
+  const order = [...layers, DEFAULT_MODELS].flatMap((l) => [l?.[step], l?.default]);
+  const pick = (k) => order.find((m) => m?.[k] !== undefined)?.[k];
+  return { model: pick("model"), effort: pick("effort") };
+}
+function modelArgs(m, own = []) {
+  const has = (flag) => own.some((a) => a === flag || a.startsWith(`${flag}=`));
+  return [...has("--model") ? [] : ["--model", m.model], ...has("--effort") ? [] : ["--effort", m.effort]];
+}
+
+// src/sessions/spawn.ts
 var SESSION_ENV = new Set([
   "REMY_ROLE",
   "CLAUDECODE",
@@ -4757,6 +4939,7 @@ Decide what you can decide yourself and carry on; don't stop to ask what isn't t
 var turnReportArgs = (role) => role ? [] : ["--append-system-prompt", TURN_REPORT];
 async function spawnAgent(opts) {
   const config = loadConfig();
+  const { model, effort } = sessionModel(opts.step ?? "implement", opts.models, configModels(config));
   const cwd = resolveRepo(opts.repo, config.repoRoots);
   const live = (await listAgents()).map((a) => a.name);
   const taken = takenNames(live, readJson(PATHS.nicknames, {}), readJson(PATHS.spawned, {}));
@@ -4772,7 +4955,7 @@ async function spawnAgent(opts) {
   const cmd = ["claude", "--bg", "-n", name, "--permission-mode", opts.permissionMode ?? config.spawnPermissionMode];
   if (worktree)
     cmd.push("-w", label);
-  cmd.push(...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
+  cmd.push(...modelArgs({ model, effort }), ...remyDirArgs(), ...turnReportArgs(opts.role), prompt);
   const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: agentEnv() });
   const out = (r.stdout.toString() + r.stderr.toString()).trim();
   if (r.exitCode !== 0)
@@ -4787,10 +4970,12 @@ async function spawnAgent(opts) {
     startedAt: Date.now(),
     slack: opts.slack,
     role: opts.role,
-    pr: opts.pr
+    pr: opts.pr,
+    model,
+    effort
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output: out };
+  return { name, label, id, cwd, worktree, output: out, model, effort };
 }
 
 // src/sessions/waiting-list.ts
@@ -4883,7 +5068,7 @@ ${lines.join(`
 var plugin_default = {
   name: "remy",
   displayName: "Remy",
-  version: "0.15.0",
+  version: "0.16.0",
   description: "A coordinator session that tracks all your Claude Code sessions and their PRs and talks to you through Slack or Telegram.",
   author: { name: "Tomas Svatek" },
   repository: "https://github.com/t9builds/remy",
@@ -5132,19 +5317,26 @@ async function showWaitingList(m, prev, text, log) {
       return { id: prev.id, text };
     } catch (e) {
       const why = String(e?.message ?? e);
-      if (/message is not modified/i.test(why))
+      const failed = failedEdits(e);
+      if (!failed.length)
         return { id: prev.id, text };
-      if (!MESSAGE_GONE.test(why)) {
+      if (!failed.every((x) => MESSAGE_GONE.test(x))) {
         log("waiting list edit failed, will retry", why);
         return prev;
       }
       log("waiting list message gone, posting a new one", why);
     }
   }
-  const id = await m.post(text);
-  await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
-  return { id, text };
+  try {
+    const id = await m.post(text);
+    await m.pin?.(id).catch((e) => log("waiting list pin failed", e?.message ?? e));
+    return { id, text };
+  } catch (e) {
+    log("waiting list post failed, will retry", e?.message ?? e);
+    return prev;
+  }
 }
+var failedEdits = (e) => (e instanceof AggregateError ? e.errors : [e]).map((x) => String(x?.message ?? x)).filter((why) => !/message is not modified/i.test(why));
 var MESSAGE_GONE = /message to edit not found|message can't be edited|message_not_found|cant_update_message/i;
 function composeWaitingList(snap, workspace, entries, workspaceOf) {
   const sessions = snap.sessions.filter((s) => workspaceOf(s) === workspace);
@@ -5178,35 +5370,41 @@ var originThread = (bridge, origin) => origin && bridge.workspace === origin.wor
 var agentUpdatesPostsIt = (e, s, agentUpdatesOn) => e.event === "Stop" && !!s.spawned && !s.role && agentUpdatesOn;
 
 // src/daemon/tail.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, statSync as statSync7 } from "fs";
+import { readFileSync as readFileSync5, statSync as statSync7 } from "fs";
 function tailLines(path, onLine, everyMs = 2000) {
+  let seenSize = 0;
   let offset = 0;
-  try {
-    offset = statSync7(path).size;
-  } catch {}
-  let partial = "";
-  return setInterval(() => {
-    let size = 0;
+  let last = Buffer.alloc(0);
+  const fresh = () => {
+    let data;
     try {
-      size = statSync7(path).size;
+      const { size } = statSync7(path);
+      if (size === seenSize)
+        return [];
+      data = readFileSync5(path);
+      seenSize = size;
     } catch {
-      return;
+      return [];
     }
-    if (size < offset)
-      offset = 0;
-    if (size === offset)
-      return;
-    const fd = openSync2(path, "r");
-    const buf = Buffer.alloc(size - offset);
-    readSync2(fd, buf, 0, buf.length, offset);
-    closeSync2(fd);
-    offset = size;
-    const lines = (partial + buf.toString("utf8")).split(`
-`);
-    partial = lines.pop() ?? "";
-    for (const l of lines)
-      if (l)
-        onLine(l);
+    if (!data.subarray(Math.max(0, offset - last.length), offset).equals(last)) {
+      const at = data.lastIndexOf(last);
+      offset = at === -1 ? 0 : at + last.length;
+    }
+    const end = data.lastIndexOf(`
+`) + 1;
+    if (end <= offset)
+      return [];
+    const lines = data.toString("utf8", offset, end).split(`
+`).filter(Boolean);
+    offset = end;
+    last = Buffer.from(data.subarray(data.subarray(0, end - 1).lastIndexOf(`
+`) + 1, end));
+    return lines;
+  };
+  fresh();
+  return setInterval(() => {
+    for (const l of fresh())
+      onLine(l);
   }, everyMs);
 }
 
@@ -5487,7 +5685,7 @@ var pickers = createPickers({
 });
 async function digest() {
   try {
-    const { snapshot, changes: diffed, first } = await snapshotDiff();
+    const { snapshot, changes: diffed, first } = await snapshotDiff(config);
     await refreshWaitingList(snapshot);
     if (first)
       return;
@@ -5513,7 +5711,7 @@ var waitingListText = (snap, workspace) => composeWaitingList(snap, workspace, h
 function refreshWaitingList(snapshot) {
   waitingListRun = waitingListRun.then(async () => {
     try {
-      const snap = snapshot ?? await takeSnapshot();
+      const snap = snapshot ?? await takeSnapshot(config);
       const state = readJson(PATHS.waitingList, {});
       for (const [name, b] of bridges) {
         state[name] = await showWaitingList(b, state[name], waitingListText(snap, name), (...a) => log(...a, name));
@@ -5570,7 +5768,7 @@ async function observe() {
     return log("observe: the last look is still running; skipping");
   observing = true;
   try {
-    const next = await takeSnapshot();
+    const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
     await emit(snapshotEvents(prev, next, viewWorkspace));
@@ -5612,7 +5810,7 @@ function newHost() {
     sessions: () => (lastSnapshot?.sessions ?? []).map((s) => sessionRef(s, viewWorkspace(s))),
     config,
     waitingListChanged: () => scheduleWaitingList(1000),
-    waitingListText: async (workspace) => waitingListText(await takeSnapshot(), workspace),
+    waitingListText: async (workspace) => waitingListText(await takeSnapshot(config), workspace),
     log,
     stateDir: join10(REMY_DIR, "state")
   });
@@ -5821,7 +6019,13 @@ async function daemon(args) {
 // src/cli/commands/factory.ts
 import { existsSync as existsSync10 } from "fs";
 import { join as join11 } from "path";
-var disabledNote = (what) => loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+var disabledNote = (what) => {
+  try {
+    return loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+  } catch (e) {
+    return import_picocolors.default.yellow(`! ${e.message}`);
+  }
+};
 var pickupNote = (s) => pickupWorkspaces(loadConfig().workspaces).length ? formatPickup(s, existsSync10(PATHS.autoPickupDisabled)) : undefined;
 var say = (...lines) => console.log(lines.filter(Boolean).join(`
 `));
@@ -5916,13 +6120,17 @@ async function report(args) {
   const usage = `usage: ${import_picocolors.default.cyan("remy report <step> pass|fail|fixed --pr <pr-url> --summary <one line>")}`;
   if (!step || !["pass", "fail", "fixed"].includes(verdict ?? "") || !values.summary || !/^https:\/\/github\.com\/.+\/pull\/\d+$/.test(values.pr ?? ""))
     throw new Error(usage);
+  const session = process.env.CLAUDE_CODE_SESSION_ID;
+  const spawn = session ? spawnedEntry(readJson(PATHS.spawned, {}), "", session) : undefined;
   appendReport({
     pr: values.pr,
     step,
     verdict,
     summary: values.summary,
     head: await headOf(values.pr),
-    session: process.env.CLAUDE_CODE_SESSION_ID
+    session,
+    model: spawn?.model,
+    effort: spawn?.effort
   });
   const note = disabledNote("nothing reads it until you turn it back on");
   say(note ? "Recorded." : "Recorded. Remy picks it up within a minute or so.", note);
@@ -6069,7 +6277,7 @@ ${lines.join(`
 }
 
 // src/cli/commands/resume.ts
-async function resume(args) {
+async function resume2(args) {
   const name = parse(args, {}).positionals[0];
   if (!name)
     throw new Error(`usage: ${import_picocolors.default.cyan("remy resume <name>")}`);
@@ -6130,7 +6338,7 @@ async function spawn(args) {
 
 // src/cli/commands/start.ts
 import { spawn as spawn2 } from "child_process";
-import { openSync as openSync3 } from "fs";
+import { openSync as openSync2 } from "fs";
 import { homedir as homedir4 } from "os";
 import { join as join12 } from "path";
 
@@ -6220,6 +6428,7 @@ async function doctor() {
 async function start3(extra) {
   const { rows } = await doctor();
   const c = loadConfig();
+  const model = sessionModel("coordinator", configModels(c));
   const problems = blocking(rows);
   const offApps = new Set(problems.filter((r) => r.workspace).map((r) => `${r.workspace}/${r.messenger}`));
   const liveApps = (w) => messengersOf(w).filter((k) => !offApps.has(`${w.name}/${k}`));
@@ -6260,6 +6469,7 @@ ${errorLine(`fix the ${import_picocolors.default.red("\u2717")} items first (${i
     "server:remy",
     "--append-system-prompt-file",
     join12(PLUGIN_ROOT, "coordinator.md"),
+    ...modelArgs(model, extra),
     ...extra,
     "Coordinator started. Run `remy status`, then post a short hello to each working workspace with how many of its sessions are running and which need attention."
   ];
@@ -6300,7 +6510,7 @@ async function ensureDaemon(cwd) {
     for (const until = Date.now() + 5000;Date.now() < until && await daemonStatus(); )
       await Bun.sleep(100);
   }
-  const out = openSync3(PATHS.log, "a");
+  const out = openSync2(PATHS.log, "a");
   const env = { ...process.env, REMY_DAEMON_SERVICE: "0" };
   spawn2(process.execPath, [join12(PLUGIN_ROOT, "dist", "cli.js"), "daemon"], {
     cwd,
@@ -6688,7 +6898,7 @@ async function runHook() {
     session_id: input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
-    last: trim(input.last_assistant_message, 1500),
+    last: trim(input.last_assistant_message, 3000, 1500),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode
   };
@@ -6729,10 +6939,10 @@ function answered(input) {
   return Object.entries(answers).map(([q, a]) => `${q} \u2192 ${a}`).join(`
 `);
 }
-function trim(s, n) {
+function trim(s, n, end = 0) {
   if (typeof s !== "string" || !s)
     return;
-  return s.length > n ? `${s.slice(0, n)}\u2026` : s;
+  return s.length > n + end ? `${s.slice(0, n)}\u2026${s.slice(s.length - end)}` : s;
 }
 
 // src/cli/setup.ts
@@ -8189,6 +8399,10 @@ async function workspaces(c) {
     await setupWorkspace(c, name);
   }
 }
+function editedWorkspace(existing, answers) {
+  const asked = { slack: undefined, telegram: undefined, linear: undefined, both: undefined, main: undefined };
+  return { ...existing, ...asked, repos: undefined, paths: undefined, ...answers };
+}
 async function setupWorkspace(c, name) {
   const existing = c.workspaces.find((w) => w.name === name);
   log2.step(import_picocolors.default.bold(`Workspace "${name}"`));
@@ -8203,12 +8417,13 @@ async function setupWorkspace(c, name) {
   }));
   const together = kinds.length > 1 ? await askBoth(existing) : {};
   const routing = await askRouting(c, name, existing);
-  const ws = { ...routing, ...together };
+  const answers = { ...routing, ...together };
   if (kinds.includes("slack"))
-    ws.slack = await setupSlack(name, existing?.slack);
+    answers.slack = await setupSlack(name, existing?.slack);
   if (kinds.includes("telegram"))
-    ws.telegram = await setupTelegram(name, existing?.telegram);
-  ws.linear = await setupLinear(name, existing?.linear);
+    answers.telegram = await setupTelegram(name, existing?.telegram);
+  answers.linear = await setupLinear(name, existing?.linear);
+  const ws = editedWorkspace(existing, answers);
   c.workspaces = existing ? c.workspaces.map((w) => w === existing ? ws : w) : [...c.workspaces, ws];
   saveConfig(c);
   const s = spinner();
@@ -8476,7 +8691,7 @@ var COMMANDS = {
   queue: waitingList,
   changes: () => changes(),
   spawn,
-  resume,
+  resume: resume2,
   factory,
   report,
   trace,

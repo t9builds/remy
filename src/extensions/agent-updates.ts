@@ -19,9 +19,10 @@ export function turnText(name: string, last: string | undefined, question: strin
   if (!said) return undefined;
   let cut = said;
   if (said.length > MAX_LAST) {
-    let kept = `${said.slice(0, MAX_LAST)}…`;
-    // A cut inside a code block would put the footer in the code; close the fence first, on a line of its own.
-    if ((kept.match(/```/g)?.length ?? 0) % 2) kept += "\n```";
+    // A question and its options come at the end, so a turn that asks keeps that part.
+    let kept = question ? `…${said.slice(-MAX_LAST)}` : `${said.slice(0, MAX_LAST)}…`;
+    // A cut inside a code block leaves half of it; add the missing fence, on a line of its own.
+    if ((kept.match(/```/g)?.length ?? 0) % 2) kept = question ? `\`\`\`\n${kept}` : `${kept}\n\`\`\``;
     cut = `${kept}\n\n_(cut; \`claude logs ${name}\` has all of it)_`;
   }
   const body = defang(cut);

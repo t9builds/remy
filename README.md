@@ -294,7 +294,7 @@ Remy keeps each agent's session id and transcript path in `~/.remy/spawned.json`
 
 ## Config
 
-`~/.remy/config.json`:
+`~/.remy/config.json`. If it has a syntax error, `remy start`, `remy setup` and the other commands that need it stop and say so, and leave the file as it is:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -313,6 +313,7 @@ Remy keeps each agent's session id and transcript path in `~/.remy/spawned.json`
 | `extensions.disabled` | `[]` | Extensions not to load, by name, built-in ones included |
 | `autonomy` | `notify` | The most you let the [factory](#factory) do with your changes: `notify`, `verify`, `merge`, `deploy-dev` or `deploy-prod` |
 | `maxFactoryAgents` | `5` | Factory agents (verifiers, checks, fixers) running at once on your subscription |
+| `models` | see [Models](#models) | Model and effort of each kind of session Remy starts |
 
 Each workspace:
 
@@ -401,6 +402,33 @@ Extensions load from three places:
 
 An extension runs in the daemon with your tokens and can post, start agents and close them. Installing one is a trust decision, like adding a dependency with write access, which is why a repo's extensions run only once you list the repo. `remy doctor` shows which extensions loaded and why any failed; restart the daemon after adding or changing one (`remy daemon stop`, then `remy start`, or restart its service).
 
+### Models
+
+Every Claude Code session Remy starts gets `--model` and `--effort`, chosen by the step it is for, so none runs on whatever your Claude Code defaults to:
+
+| Step | Session | Model | Effort |
+|---|---|---|---|
+| `implement` | An agent you, the coordinator or a Slack task start (`remy spawn`), and a fix you accept from the factory | `opus` | `high` |
+| `review` | The factory's review step | `opus` | `high` |
+| `fix` | The factory's fixer | `opus` | `high` |
+| `verify`, `verify-local`, `verify-dev` | The factory's verify steps | `opus` | `medium` |
+| `resolve` | The factory's conflict resolver (merge or rebase) | `sonnet` | `medium` |
+| `coordinator` | The coordinator `remy start` runs; `remy start --model …` or `--effort …` wins | `sonnet` | `medium` |
+| `default` | Any other factory step, by its name in `factory.ts` (e.g. `release-check`) | `opus` | `high` |
+
+Change them with `models` in `~/.remy/config.json`, and per repo with `models` in its [`.remy/factory.ts`](#factory). Each setting names a step, or `default` for the steps it doesn't name, and takes a `model` (an alias such as `opus` or `sonnet`, or a full model name) and an `effort` (`low`, `medium`, `high`, `xhigh` or `max`), either or both:
+
+```json
+{
+  "models": {
+    "verify-dev": { "model": "sonnet" },
+    "coordinator": { "model": "opus", "effort": "low" }
+  }
+}
+```
+
+The repo's `factory.ts` wins over yours, which wins over the table above, a field at a time: a repo that sets only `effort` for `review` keeps your model for it. In each, a step's own setting comes before its `default`. A mistake (an effort that isn't one of the five, an unknown setting) fails the session's start with the setting named, rather than falling back; a factory.ts's is reported as for the rest of it. `remy status --json` shows each agent's `model` and `effort`, `remy factory --json` the run's current agent's, and every `remy report` line in `~/.remy/reports.jsonl` the reporting agent's. A session resumed with `remy resume` keeps what it was started with.
+
 ## Factory
 
 The factory is a built-in extension that takes a change from "the agent says it's done" to verified on production. No person reviews the code by default. Agents that didn't write a change verify it at every point where it moves on, and you're asked only for judgment calls.
@@ -433,7 +461,7 @@ export default defineFactory({
 
 | Step | Done by | What it does |
 |---|---|---|
-| `agent(name, { skill })` | a fresh agent running the skill | Works on the PR in its own worktree and finishes with `remy report <name> pass\|fail\|fixed --pr <url> --summary "…"`. `fixed` with `repeat: "until-clean"` hands the step to another fresh agent once CI is green on the fixes. `fail` goes to the fixer before the merge (`onFail: "fix"`, the default; after the merge it waits for you), waits for you (`"hold"`), asks you whether to go on (`"ask-human"`, or `onHold`), or tells you at once and offers a fix (`"notify-author"`; the offer lapses after 3 days unanswered) |
+| `agent(name, { skill })` | a fresh agent running the skill | Works on the PR in its own worktree and finishes with `remy report <name> pass\|fail\|fixed --pr <url> --summary "…"`. `fixed` with `repeat: "until-clean"` hands the step to another fresh agent once CI is green on the fixes. Up to `maxRounds` (default 3) rounds may fix; the last one's fixes get one more round that checks them, and a `fixed` there waits for you. `fail` goes to the fixer before the merge (`onFail: "fix"`, the default; after the merge it waits for you), waits for you (`"hold"`), asks you whether to go on (`"ask-human"`, or `onHold`), or tells you at once and offers a fix (`"notify-author"`; the offer lapses after 3 days unanswered) |
 | `wait("ci")`, `wait("deploy", { env })` | Remy | CI green on the PR's head; the merge commit deployed, seen by Cloud Build (`detector: "cloudbuild"`) or a `check` command that exits 0 |
 | `gate(name, { maxLines, protect })` | Remy | Changed lines, protected paths, CI, and that each verdict covers the PR's current head; new commits send the PR back to the step that hasn't seen them |
 | `action("merge" \| "deploy" \| "notify")` | Remy | Merges with `gh pr merge --match-head-commit`, runs the environment's `deploy` command, tells you the change is through |
@@ -452,7 +480,9 @@ Any skill can be an agent step: Remy adds the PR, the rules and the `remy report
 
 Before the merge, a failure doesn't wait for you. Red CI (at `wait("ci")`, a gate, or after an agent's fixes) and a step's `fail` go to a fixer agent, which fixes the cause, pushes, and the pipeline runs again from its first step, so a fresh review checks the fix. You're asked only when the fixer says the fix needs your call, or the run has used `maxRounds` fixes and still fails. Set it with `fixer` next to `steps`: `fixer: { skill: "/our-fix", instructions: "…", maxRounds: 3, timeoutMinutes: 60 }` (all optional), or `fixer: false` to hold every failure for you. An agent step can't be called `fix`: that is the name the fixer reports as.
 
-Remy keeps a PR mergeable while it's in the factory. When the PR conflicts with its base (GitHub says `mergeable: CONFLICTING` or `mergeStateStatus: DIRTY`), a resolver agent brings it up to date before anything else runs on it, and the pipeline runs again from its first step on the result. The base can be the trunk or another PR's branch. The resolver merges the base in by default, so nothing is force-pushed and a concurrent push is never lost. Set `conflicts: { strategy: "rebase" }` to rebase instead, pushed with `--force-with-lease` on the head it started from. The resolver starts only when no other factory agent still works on the PR. In a stack, the lowest PR that conflicts goes first, and the PRs above it are checked again on its new head. While GitHub is still working out whether a PR merges cleanly (`UNKNOWN`, just after a push to it or its base), the gate and the merge wait. You're asked only when a conflict needs a product decision (the resolver's question is on the waiting list), or the run has used `maxRounds` resolutions. Set it with `conflicts` next to `steps`: `conflicts: { strategy: "merge", skill: "/our-resolve", instructions: "…", maxRounds: 3, timeoutMinutes: 60 }` (all optional), or `conflicts: false` to have the gate hold a conflicting PR for you. An agent step can't be called `resolve`.
+Remy keeps a PR mergeable while it's in the factory. When the PR conflicts with its base (GitHub says `mergeable: CONFLICTING` or `mergeStateStatus: DIRTY`), a resolver agent brings it up to date before anything else runs on it, and the pipeline runs again from its first step on the result. The base can be the trunk or another PR's branch. The resolver merges the base in by default, so nothing is force-pushed and a concurrent push is never lost. Set `conflicts: { strategy: "rebase" }` to rebase instead, pushed with `--force-with-lease` on the head it started from. The resolver starts only when no other factory agent still works on the PR. In a stack, the lowest PR that conflicts goes first, and the PRs above it are checked again on its new head. While GitHub is still working out whether a PR merges cleanly (`UNKNOWN`, just after a push to it or its base), the gate and the merge wait. When the resolver finds nothing to resolve but GitHub still says the PR conflicts, that head isn't sent to the resolver again while its base doesn't move; the gate and the merge still check, and hold it for you if GitHub keeps saying so. You're asked only when a conflict needs a product decision (the resolver's question is on the waiting list), or the run has used `maxRounds` resolutions (finding nothing to resolve doesn't count as one). Set it with `conflicts` next to `steps`: `conflicts: { strategy: "merge", skill: "/our-resolve", instructions: "…", maxRounds: 3, timeoutMinutes: 60 }` (all optional), or `conflicts: false` to have the gate hold a conflicting PR for you. An agent step can't be called `resolve`.
+
+To run a step on another model or effort in this repo, whoever runs it, set `models` next to `steps`, by step name, `fix`, `resolve` or `default`: `models: { review: { effort: "max" }, "verify-dev": { model: "sonnet" } }`. It wins over each person's own `models` ([Models](#models)).
 
 Any factory agent whose push is rejected because the branch moved (its author pushed, or someone rebased it) fetches the new head, replays its own commits onto it, runs the checks again and pushes again. It never force-pushes, and it doesn't hand you a patch to apply.
 
@@ -468,9 +498,9 @@ How far Remy goes on its own is the lower of the repo's `autonomy` and yours in 
 | `deploy-dev` | deploys verified changes to dev |
 | `deploy-prod` | promotes to production after dev verification |
 
-A step above your level is asked for: reply `yes` in its thread and Remy does it, or merge the PR yourself and the run carries on after the merge. A held run, such as a gate that stops it, a failure the fixer couldn't fix, or an agent that stopped without reporting, is on the waiting list with its reason. Decide, then `remy factory retry <pr>` runs the step again. New commits restart a held run.
+A step above your level is asked for: reply `yes` in its thread and Remy does it, or merge the PR yourself and the run carries on after the merge. A held run, such as a gate that stops it, a failure the fixer couldn't fix, or an agent that stopped without reporting, is on the waiting list with its reason. Decide, then `remy factory retry <pr>` runs the step again. New commits restart a held run, unless they are the fixes its last agent reported. A step agent's verdict that lands after the run stopped waiting for it (it ran past the step's timeout, or stopped without reporting) is still taken and the run carries on from it, unless the PR was closed or merged without the factory, new commits already restarted the run, or it is a `pass` that names a commit other than the one the run was checking.
 
-The factory runs only in repos listed in `extensions.repos`, and only on PRs of sessions on your machine, so two teammates' Remys never act on each other's changes. For a PR no session of yours is on, such as one pushed by hand, `remy factory start <pr>` (a URL, number or branch) starts its run. Start it again after new commits if it was held. Sessions sharing a [GitButler](https://gitbutler.com) workspace each get the PR of the branch they named, so one session's PR never runs as another's. Step agents, fixers and resolvers count against `maxFactoryAgents`, and new ones pause for half an hour when Claude Code reports a usage limit. `remy factory` (or `/factory` in the chat) shows where each PR stands. `remy factory check` validates a repo's `factory.ts` (including `fixer` and `conflicts`) and shows the autonomy that applies and how conflicts are resolved.
+The factory runs only in repos listed in `extensions.repos`, and only on PRs of sessions on your machine, so two teammates' Remys never act on each other's changes. For a PR no session of yours is on, such as one pushed by hand, `remy factory start <pr>` (a URL, number or branch) starts its run. Start it again after new commits if it was held. Sessions sharing a [GitButler](https://gitbutler.com) workspace each get the PR of the branch they named, so one session's PR never runs as another's. Step agents, fixers and resolvers count against `maxFactoryAgents`, and new ones pause for half an hour when Claude Code reports a usage limit. `remy factory` (or `/factory` in the chat) shows where each PR stands. `remy factory check` validates a repo's `factory.ts` (including `fixer`, `conflicts` and `models`) and shows the autonomy that applies and how conflicts are resolved.
 
 ### Auto-pickup
 

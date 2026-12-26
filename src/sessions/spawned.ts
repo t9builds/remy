@@ -1,4 +1,5 @@
 /** ~/.remy/spawned.json: the agents `remy spawn` started, what for, and which of them Remy closed because their PR merged. */
+import type { Effort } from "../sdk/factory";
 
 /** How a merged agent was closed (close.ts). */
 type Merged = { at: number; pr: string; number: number; cleanup: string };
@@ -20,6 +21,9 @@ export type Spawned = Record<
     /** An agent the factory started for a pipeline step, and the PR it is for. */
     role?: string;
     pr?: string;
+    /** What it was started on (`claude --model`, `--effort`), from its step's `models`. */
+    model?: string;
+    effort?: Effort;
     /** Set when its PR merged and remy closed the session (close.ts); such sessions are left out of snapshots. */
     merged?: Merged;
   }
