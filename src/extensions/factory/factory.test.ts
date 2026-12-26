@@ -649,3 +649,56 @@ test("a `remy factory start` that restarts a held run remembers its agents as ea
   expect(s.saved().runs[url]).toMatchObject({ stage: "running", step: 0, head: "bbb" });
   expect(s.saved().runs[url].earlier).toEqual([{ name: "older", id: "o1" }, { name: "old-agent" }]);
 });
+
+test("a run held after its final check's fixes stays held on the factory's own push, and restarts on the author's", async () => {
+  const root = repo(
+    "api-final-check",
+    `import { agent, defineFactory } from "remy/factory";
+export default defineFactory({ autonomy: "merge", steps: [agent("review", { skill: "/remy:review", repeat: "until-clean", maxRounds: 1 })] });
+`,
+  );
+  const config: Config = {
+    ...DEFAULTS,
+    repoRoots: [dir],
+    autonomy: "merge",
+    extensions: { repos: ["api-final-check"] },
+  };
+  const session = ref({ cwd: root });
+  const reports: Report[] = [];
+  let head = "aaa";
+  let spawned = 0;
+  const { h } = await hostWith(config, [session], {
+    pr: async () => ({ ...pr, head, lines: 1, files: [], allFiles: true }),
+    reports: () => reports,
+    spawn: async () => ({ name: `agent${++spawned}` }),
+    agentStatus: async () => "busy",
+    close: async () => {},
+    notify: async () => {},
+  });
+  const tick = async (sessionHead: string) => {
+    session.pr = { ...pr, head: sessionHead };
+    await h.emit("tick", { at: 1 });
+    return h.waitingEntries()[0]?.why;
+  };
+  const fixed = (to: string) => {
+    head = to;
+    reports.push({ pr: pr.url, at: Date.now(), step: "review", verdict: "fixed", summary: "null check", head });
+  };
+  await tick("aaa");
+  fixed("bbb");
+  await tick("aaa");
+  await tick("bbb");
+  expect(spawned).toBe(2);
+  fixed("ccc");
+  const held = "review still fixing after 1 rounds and a final check: null check";
+  // The session's snapshot shows the push only later.
+  expect(await tick("bbb")).toBe(held);
+  expect(await tick("bbb")).toBe(held);
+  expect(await tick("ccc")).toBe(held);
+  expect(await tick("ccc")).toBe(held);
+  expect(spawned).toBe(2);
+
+  head = "ddd";
+  expect(await tick("ddd")).toBe("in the factory");
+  expect(spawned).toBe(3);
+});

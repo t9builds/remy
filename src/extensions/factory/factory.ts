@@ -54,6 +54,12 @@ export const isReady = (s: SessionRef) =>
 /** A step agent or fixer that no run has as its current agent. Sessions without the factory's role are never one. */
 const isOrphan = (s: SessionRef, current: Set<string>) => s.role === "factory" && !current.has(s.name);
 
+/**
+ * Whether `head` is nothing new to a run: the commit it checked, or the one its last agent left behind. A run held
+ * right after an agent pushed still has the head that agent started on, and the factory's own push must not restart it.
+ */
+const hasSeen = (run: Run, head?: string) => run.head === head || run.reports.at(-1)?.head === head;
+
 export default (remy: Remy) => createFactory()(remy);
 
 /** The factory extension; `world` and `pickup` replace parts of the real gh/gcloud/claude world, for tests. */
@@ -225,8 +231,8 @@ export const createFactory =
         for (const s of remy.sessions().filter(isReady)) {
           const pr = s.pr!;
           const had = runs[pr.url];
-          // A held or finished run starts over once its PR has new commits.
-          if (had && (isActive(had) || had.head === pr.head)) continue;
+          // A held or finished run starts over once its PR has new commits that aren't the factory's own.
+          if (had && (isActive(had) || hasSeen(had, pr.head))) continue;
           const root = repoRootOf(s.cwd);
           await startRun({
             pr: pr.url,

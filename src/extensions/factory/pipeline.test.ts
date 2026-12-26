@@ -1113,6 +1113,34 @@ describe("conflicts with the base (ADR-0015)", () => {
     expect(steps(w)).toEqual(["review"]);
   });
 
+  test("a conflict that clears before a resolver starts is no resolution; one a resolver was started on is", async () => {
+    const { w, env } = world();
+    const run = newRun();
+    /** A look at the PR while it conflicts, then one once it doesn't, with no agent free to take the review. */
+    const conflictsThenClears = async () => {
+      w.slots = true;
+      w.pr = detail(CONFLICT);
+      await pre(run, env);
+      expect(run.stage).toBe("resolving");
+      run.agent = undefined; // as when it stopped on a usage limit, if it was started
+      w.slots = false;
+      w.pr = detail();
+      await pre(run, env);
+      expect(run.stage).toBe("running");
+    };
+    // An earlier agent still works on the PR, so no resolver starts.
+    run.earlier = [{ name: "old", id: "old" }];
+    w.status.set("old", "busy");
+    for (let i = 0; i < 4; i++) await conflictsThenClears();
+    expect(steps(w)).toEqual([]);
+    expect(run.resolves).toBe(0);
+
+    w.status.delete("old");
+    await conflictsThenClears();
+    expect(steps(w)).toEqual(["resolve"]);
+    expect(run.resolves).toBe(1);
+  });
+
   test("a conflict found at wait(ci) goes to the resolver while CI is pending", async () => {
     const waiting = world();
     const f = defineFactory({ steps: [wait("ci"), agent("review", { skill: "/review" }), action("merge")] });
@@ -1416,6 +1444,20 @@ describe("conflicts with the base (ADR-0015)", () => {
       expect(run.reason).toBe("conflicts with `main` (after 3 resolutions)");
     });
 
+    test("after one failed read of the base's tip, the same commits still start no second resolver", async () => {
+      const { w, env } = world();
+      const run = { ...newRun(), upToDate: "aaa..b1" };
+      const read = env.pr;
+      let looks = 0;
+      env.pr = async (url) => ({ ...(await read(url))!, baseHead: looks++ ? "b1" : undefined });
+      w.pr = detail(CONFLICT);
+      await pre(run, env);
+      expect(w.notices).toHaveLength(1); // it did enter `resolving`
+      expect(at(run, PRE)).toBe("agent:agent review");
+      expect(steps(w)).toEqual(["review"]);
+      expect(run.resolves).toBe(0);
+    });
+
     test("the merge holds on it, and nothing is merged", async () => {
       const { w, env } = world();
       const run = { ...newRun(), step: 3, upToDate: "aaa..b1" };
@@ -1473,6 +1515,16 @@ describe("conflicts with the base (ADR-0015)", () => {
       await pre(run, env);
       expect(run.stage).toBe("awaiting-fix");
       expect(w.spawned).toHaveLength(3);
+    });
+
+    test("a fix the resolver did resolve is waited for on its new head, not resolved again on the old one", async () => {
+      const { w, env, run } = await flaggedFix();
+      w.report("fixed", "merged main");
+      // GitHub still shows the old head for a moment.
+      await pre(run, env);
+      await pre(run, env);
+      expect(run.stage).toBe("awaiting-fix");
+      expect(steps(w)).toEqual(["review", "resolve"]);
     });
 
     test("a fix that was up to date but fails CI goes to the fixer", async () => {

@@ -1246,6 +1246,7 @@ ${run.pr}`).catch(() => {});
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` (after ${most} resolutions)`);
   }
   run.resolves = round;
+  run.resolverRan = false;
   enter(run, "resolving", now, `conflicts with ${run.base ? `\`${run.base}\`` : "its base"}`);
   await env.notify(run, `\uD83D\uDD00 ${on}; a resolver brings it up to date (${round} of ${most})
 ${run.pr}`).catch(() => {});
@@ -1467,8 +1468,11 @@ async function startResolver(run, step, f, env, now) {
   run.base = d.base ?? run.base;
   if (unknownWait(run, d, now))
     return false;
-  if (mergeability(d) === "clean")
+  if (!conflicts(run, d)) {
+    if (!run.resolverRan)
+      run.resolves = (run.resolves ?? 1) - 1;
     return resume(run, now);
+  }
   const waits = await resolverWaits(run, env);
   if (waits) {
     run.reason = `conflicts with \`${run.base}\`; waits for ${waits}`;
@@ -1479,6 +1483,7 @@ async function startResolver(run, step, f, env, now) {
   run.reason = `conflicts with \`${run.base ?? "its base"}\``;
   await start(run, env, step, resolvePrompt(run, step, f));
   run.agent.tips = tips(d);
+  run.resolverRan = true;
   return false;
 }
 async function resolverWaits(run, env) {
@@ -1884,6 +1889,7 @@ var BACKOFF_MS = 30 * 60000;
 var KEEP_MS = 7 * 24 * 3600000;
 var isReady = (s) => !s.role && !!s.pr?.head && s.pr.state === "OPEN" && !s.pr.draft && s.pr.ci !== "fail" && s.pr.review !== "CHANGES_REQUESTED" && s.status !== "busy";
 var isOrphan = (s, current) => s.role === "factory" && !current.has(s.name);
+var hasSeen = (run, head) => run.head === head || run.reports.at(-1)?.head === head;
 var factory_default = (remy) => createFactory()(remy);
 var createFactory = (world = {}, pickup = {}) => (remy) => {
   const trusted = new Map(remy.trustedRepos().map((r) => [r.root, r.repo]));
@@ -2031,7 +2037,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
       for (const s of remy.sessions().filter(isReady)) {
         const pr = s.pr;
         const had = runs[pr.url];
-        if (had && (isActive(had) || had.head === pr.head))
+        if (had && (isActive(had) || hasSeen(had, pr.head)))
           continue;
         const root = repoRootOf(s.cwd);
         await startRun({

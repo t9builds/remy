@@ -98,6 +98,8 @@ export type Run = {
   fixes?: number;
   /** Conflict resolutions this run has used, out of the resolver's `maxRounds`. */
   resolves?: number;
+  /** A resolver was started for the current resolution, so it counts even if the conflict is gone when it restarts. */
+  resolverRan?: boolean;
   /** The PR's head and base tip (`tips`) a resolver found nothing to resolve on: GitHub's conflict flag there is stale. */
   upToDate?: string;
   /** The resolver took over from `awaiting-fix`: the fix is on the PR, but its CI is still to be checked. */
@@ -449,6 +451,7 @@ async function resolve(run: Run, f: Factory, env: Env) {
     return hold(run, now, `conflicts with \`${run.base ?? "its base"}\` (after ${most} resolutions)`);
   }
   run.resolves = round;
+  run.resolverRan = false;
   enter(run, "resolving", now, `conflicts with ${run.base ? `\`${run.base}\`` : "its base"}`);
   await env.notify(run, `🔀 ${on}; a resolver brings it up to date (${round} of ${most})\n${run.pr}`).catch(() => {});
   return true;
@@ -718,8 +721,11 @@ async function startResolver(run: Run, step: AgentStep, f: Factory, env: Env, no
   run.head = d.head;
   run.base = d.base ?? run.base;
   if (unknownWait(run, d, now)) return false;
-  // Someone brought it up to date meanwhile.
-  if (mergeability(d) === "clean") return resume(run, now);
+  // Someone brought it up to date meanwhile, or the flag is the stale one: with no resolver started, no resolution.
+  if (!conflicts(run, d)) {
+    if (!run.resolverRan) run.resolves = (run.resolves ?? 1) - 1;
+    return resume(run, now);
+  }
   const waits = await resolverWaits(run, env);
   if (waits) {
     run.reason = `conflicts with \`${run.base}\`; waits for ${waits}`;
@@ -729,6 +735,7 @@ async function startResolver(run: Run, step: AgentStep, f: Factory, env: Env, no
   run.reason = `conflicts with \`${run.base ?? "its base"}\``;
   await start(run, env, step, resolvePrompt(run, step, f));
   run.agent!.tips = tips(d);
+  run.resolverRan = true;
   return false;
 }
 
