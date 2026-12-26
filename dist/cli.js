@@ -4282,8 +4282,19 @@ async function call(run, args, stdin) {
   return JSON.parse(r.out);
 }
 var show = (id, run) => call(run, ["thread", "show", id, "--messages", "1"]);
+var NOT_THERE_YET = new Set(["preparing", "queued", "starting"]);
+var WORKTREE_TIMEOUT_MS = 60000;
+async function showPlaced(id, run, sleep) {
+  for (let waited = 0;; waited += 500) {
+    const shown = await show(id, run);
+    const { worktreePath, status } = shown.thread;
+    if (worktreePath || !NOT_THERE_YET.has(status) || waited >= WORKTREE_TIMEOUT_MS)
+      return shown;
+    await sleep(500);
+  }
+}
 var noProject = (e) => e instanceof Error && e.message.startsWith("No T3 Code project matches");
-async function startThread(o, run = t3) {
+async function startThread(o, run = t3, sleep = Bun.sleep) {
   const args = ["thread", "start", o.repo, "-", "--title", o.title];
   args.push("--provider", "claudeAgent", "--model", o.model, "--option", `effort=${o.effort}`);
   if (o.worktree)
@@ -4297,7 +4308,7 @@ async function startThread(o, run = t3) {
       throw noProject(again) ? new Error(`couldn't add ${o.repo} to T3: ${t3Error(added)}`) : again;
     });
   });
-  const shown = await show(id, run).catch(() => {
+  const shown = await (o.worktree ? showPlaced(id, run, sleep) : show(id, run)).catch(() => {
     return;
   });
   return { id, link: shown?.thread.link, cwd: shown?.thread.worktreePath ?? undefined };

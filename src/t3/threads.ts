@@ -17,7 +17,7 @@ type ListedThread = {
   settled?: boolean;
 };
 type ShownThread = {
-  thread: { link: string; worktreePath: string | null; branch: string | null };
+  thread: { link: string; status: string; worktreePath: string | null; branch: string | null };
   error: string | null;
 };
 
@@ -40,6 +40,24 @@ async function call<T>(run: T3, args: string[], stdin?: string): Promise<T> {
 
 const show = (id: string, run: T3) => call<ShownThread>(run, ["thread", "show", id, "--messages", "1"]);
 
+/** What a thread is before T3 has made its worktree. */
+const NOT_THERE_YET = new Set(["preparing", "queued", "starting"]);
+/** A big repo's checkout takes T3 a while. */
+const WORKTREE_TIMEOUT_MS = 60_000;
+
+/**
+ * A thread as T3 shows it once its worktree is there: `thread start` returns before that, and Remy finds the agent's
+ * branch and PR, and later removes the worktree, by its path.
+ */
+async function showPlaced(id: string, run: T3, sleep: (ms: number) => Promise<unknown>) {
+  for (let waited = 0; ; waited += 500) {
+    const shown = await show(id, run);
+    const { worktreePath, status } = shown.thread;
+    if (worktreePath || !NOT_THERE_YET.has(status) || waited >= WORKTREE_TIMEOUT_MS) return shown;
+    await sleep(500);
+  }
+}
+
 const noProject = (e: unknown) => e instanceof Error && e.message.startsWith("No T3 Code project matches");
 
 /**
@@ -57,6 +75,7 @@ export async function startThread(
     worktree?: { base: string; branch: string };
   },
   run: T3 = t3,
+  sleep: (ms: number) => Promise<unknown> = Bun.sleep,
 ): Promise<{ id: string; link?: string; cwd?: string }> {
   const args = ["thread", "start", o.repo, "-", "--title", o.title];
   args.push("--provider", "claudeAgent", "--model", o.model, "--option", `effort=${o.effort}`);
@@ -71,7 +90,7 @@ export async function startThread(
     });
   });
   // The thread runs by now, so an agent whose link or folder T3 can't tell must still be recorded.
-  const shown = await show(id, run).catch(() => undefined);
+  const shown = await (o.worktree ? showPlaced(id, run, sleep) : show(id, run)).catch(() => undefined);
   return { id, link: shown?.thread.link, cwd: shown?.thread.worktreePath ?? undefined };
 }
 
