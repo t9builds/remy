@@ -20,6 +20,8 @@ export type SlackTask = {
   trigger: "mention" | "reaction";
   permalink: string;
   requester: string;
+  /** The user ID of whoever reported the problem, to tell them when it's done; unknown when an app posted it. */
+  reporter?: string;
   /** What the requester wrote next to the mention, without it. Empty for an emoji. */
   request: string;
   defaultRepo?: string;

@@ -18,6 +18,7 @@ function host(over: Partial<HostDeps> = {}) {
   let waitingListChanges = 0;
   const h = new ExtensionHost({
     post: async (text, opts) => (posts.push({ text, opts }), `id${posts.length}`),
+    tellReporter: async () => {},
     spawn: async () => ({ name: "saffron", label: "api-x", id: "abc", cwd: "/r/api", worktree: true, output: "" }),
     close: async () => "session and worktree removed",
     tell: (text, meta) => void told.push({ text, meta }),

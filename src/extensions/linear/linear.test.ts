@@ -174,6 +174,7 @@ async function setup(
   let view: PrView = { title: "Fix login", body: "", branch: "fix-login", state: "OPEN", draft: false, ...opts.view };
   const h = new ExtensionHost({
     post: async (text) => (posts.push(text), "id"),
+    tellReporter: async () => {},
     spawn: async () => ({ name: "x", label: "x", cwd: "/", worktree: true, output: "" }),
     close: async () => "",
     tell: () => {},

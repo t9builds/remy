@@ -110,6 +110,8 @@ test("which PRs the factory takes on", () => {
 
 /** What the factory asked `remy.spawn` for, in every host `hostWith` makes. */
 const spawns: Parameters<Remy["spawn"]>[0][] = [];
+/** What it told the people who reported a problem, after the Slack task's id. */
+const reporters: string[] = [];
 
 async function hostWith(
   config: Config,
@@ -120,9 +122,12 @@ async function hostWith(
 ) {
   const hidden: string[] = [];
   const posts: string[] = [];
+  /** The session each post was about, which says what thread it goes to. */
+  const about: (string | undefined)[] = [];
   const logs: string[] = [];
   const h = new ExtensionHost({
-    post: async (text) => (posts.push(text), "id"),
+    post: async (text, opts) => (posts.push(text), about.push(opts.session), "id"),
+    tellReporter: async (task, text) => void reporters.push(`${task} ${text}`),
     spawn: async (opts) => {
       spawns.push(opts);
       return { name: "x", label: "x", id: "x", cwd: "/", worktree: true, output: "", model: "sonnet", effort: "max" };
@@ -140,7 +145,7 @@ async function hostWith(
   if (early) await h.load("early", "test", early);
   // By default offline: the PR can't be looked up, so the run stays at its first step.
   await h.load("builtin:factory", "test", createFactory(world));
-  return { h, hidden, posts, logs };
+  return { h, hidden, posts, about, logs };
 }
 
 test("a ready PR in a listed repo starts a run; an unlisted repo's or a notify-level one doesn't", async () => {
@@ -493,6 +498,7 @@ test("an orphaned factory agent is closed; a run's current agent and sessions wi
   ];
   const h = new ExtensionHost({
     post: async () => "id",
+    tellReporter: async () => {},
     spawn: async () => ({ name: "x", label: "x", id: "x", cwd: "/", worktree: true, output: "" }),
     close: async () => "",
     tell: () => {},
@@ -889,4 +895,93 @@ test("every agent of a run gets the Slack task its PR came from, and a run start
   reports.push({ pr: url, at: Date.now() + 60_000, step: "", kind: "start", head: "aaa", start });
   await h.emit("tick", { at: 5 });
   expect(spawns.at(-1)).toMatchObject({ step: "review", slackTask: "C1-17" });
+});
+
+/** A pipeline that goes past the merge: review, merge, then a check on dev. */
+const WITH_DEV = `import { action, agent, defineFactory, wait } from "remy/factory";
+export default defineFactory({
+  autonomy: "deploy-dev",
+  fixer: false,
+  environments: { dev: { detector: "command", check: "true", url: "https://dev.acme.dev" } },
+  steps: [
+    agent("review", { skill: "/remy:review" }),
+    action("merge"),
+    wait("deploy", { env: "dev" }),
+    agent("verify-dev", { skill: "/remy:verify", env: "dev" }),
+    action("notify"),
+  ],
+});
+`;
+
+/** A run of a PR, with or without a Slack thread behind it, whose agents' verdicts the test gives with `report`. */
+async function devRun(name: string, slackTask?: string) {
+  const root = repo(name, WITH_DEV);
+  const config = { ...DEFAULTS, autonomy: "deploy-prod" as const, extensions: { repos: [root] } };
+  const url = `https://github.com/acme-corp/${name}/pull/72`;
+  const reports: Report[] = [];
+  let state = "OPEN";
+  const host = await hostWith(
+    config,
+    [ref({ cwd: root, repo: `acme-corp/${name}`, slackTask, pr: { ...pr, url, number: 72 } })],
+    {
+      pr: async () => ({
+        ...{ state, draft: false, review: "", ci: "pass", failing: [], head: "aaa", lines: 1, files: [] },
+        ...{ allFiles: true, mergeSha: state === "MERGED" ? "mmm" : undefined },
+      }),
+      merge: async () => ((state = "MERGED"), { ok: true, out: "" }),
+      deployed: async () => ({ status: "success" }),
+      reports: () => reports,
+    },
+  );
+  let at = 0;
+  const tick = () => host.h.emit("tick", { at: ++at });
+  const report = async (step: string, over: Partial<Report>) => {
+    reports.push({ pr: url, at: Date.now() + 1, step, summary: "ok", head: "aaa", ...over });
+    await tick();
+  };
+  await tick();
+  return { ...host, url, reports, tick, report };
+}
+
+test("a change from a Slack thread: its verdicts stay out of the thread, and the reporter hears when it's on dev", async () => {
+  reporters.length = 0;
+  const { posts, report } = await devRun("quiet", "C1-17");
+  await report("review", { verdict: "pass" });
+  await report("verify-dev", { verdict: "pass", forReporter: "The export stopped at 100 rows. Now it has them all." });
+  expect(posts).toEqual([]);
+  expect(reporters).toEqual([
+    "C1-17 ✅ Done and checked on <https://dev.acme.dev|dev>: The export stopped at 100 rows. Now it has them all.",
+  ]);
+});
+
+test("a change from a Slack thread that holds is said in the DM, once per hold", async () => {
+  const { posts, about, reports, tick, report, url } = await devRun("holds", "C1-17");
+  await report("review", { verdict: "fail", summary: "which of <!here> two totals?" });
+  await tick();
+  expect(posts).toEqual([
+    `🛑 *#72 Fix login* waits for you: review: which of <\u200b!here> two totals?\nDecide, then \`remy factory retry ${url}\``,
+  ]);
+  // Not the session's name: a post about that goes to the Slack thread.
+  expect(about).toEqual(["factory:holds#72"]);
+  await Bun.sleep(2);
+  reports.push({ pr: url, at: Date.now() + 1, step: "", kind: "retry" });
+  await Bun.sleep(2);
+  await tick();
+  await report("review", { verdict: "fail", summary: "still open" });
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toContain("still open");
+});
+
+test("a change without a Slack thread reports each verdict in its session's thread, as before", async () => {
+  reporters.length = 0;
+  const { posts, about, report } = await devRun("loud");
+  await report("review", { verdict: "pass" });
+  await report("verify-dev", { verdict: "pass", forReporter: "nobody reported this" });
+  expect(posts.map((p) => p.split(" on ")[0])).toEqual([
+    "✅ review passed",
+    "✅ verify-dev passed",
+    expect.stringContaining("is through the factory"),
+  ]);
+  expect(new Set(about)).toEqual(new Set(["basil"]));
+  expect(reporters).toEqual([]);
 });

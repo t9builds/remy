@@ -24,6 +24,7 @@ import { readJson, writeJson } from "../shared/json-file";
 export type HostDeps = {
   /** Post with the daemon's routing (session thread, session workspace). */
   post(text: string, opts: PostOptions & { expect_reply?: boolean }): Promise<string>;
+  tellReporter: Remy["tellReporter"];
   spawn: Remy["spawn"];
   close: Remy["close"];
   waitingListText(workspace: string): Promise<string>;
@@ -157,6 +158,7 @@ export class ExtensionHost {
       },
       emit: (event, payload) => this.emit(event, payload),
       post: (text, { expectReply, ...opts } = {}) => deps.post(text, { ...opts, expect_reply: expectReply }),
+      tellReporter: (slackTask, text) => deps.tellReporter(slackTask, text),
       ask: async (question, { signal, ...opts }) => {
         signal?.throwIfAborted();
         if (this.asks.has(opts.session)) throw new Error(`"${opts.session}" already waits for an answer`);

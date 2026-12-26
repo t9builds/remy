@@ -373,6 +373,7 @@ export class SlackBridge implements Messenger {
       trigger: t.kind,
       permalink: await this.slack.permalink(t.channel, t.root).catch(() => ""),
       requester,
+      reporter: reporterOf(t, thread, this.settings),
       request: t.kind === "mention" ? requestText(t.message.text, this.botUserId) : "",
       defaultRepo: this.settings.channelRepos?.[t.channelName],
       transcript: formatTranscript(thread, names, {
@@ -402,6 +403,19 @@ export class SlackBridge implements Messenger {
       default_repo: task.defaultRepo ?? "",
     });
   }
+}
+
+/**
+ * Who reported what a task is about: the author of the message the user reacted to, or of the first message of the
+ * thread they mentioned the bot in. Undefined for an app's post, such as an issue tracker's card.
+ */
+export function reporterOf(
+  t: Pick<Trigger, "kind" | "message">,
+  thread: SlackMessage[],
+  s: Pick<SlackSettings, "userId" | "trustedApps">,
+) {
+  const m = t.kind === "reaction" ? t.message : thread[0];
+  return m && (!m.bot_id || fromUser(m, s.userId, s.trustedApps)) ? m.user : undefined;
 }
 
 /** Whether a thread's question is still open: it expects a reply, none came, and it isn't stale. */

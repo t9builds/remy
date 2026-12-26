@@ -82,6 +82,7 @@ async function pickupHost(opts: {
   const clock = { now: Date.now() };
   const h = new ExtensionHost({
     post: async () => "id",
+    tellReporter: async () => {},
     spawn: async () => ({ name: "x", label: "x", id: "x", cwd: "/", worktree: true, output: "" }),
     close: async () => "",
     tell: () => {},

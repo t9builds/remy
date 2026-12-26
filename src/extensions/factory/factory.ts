@@ -5,14 +5,17 @@
  * On every tick it starts a run for each ready PR of a session on this machine (each person's Remy acts on its own
  * machine's PRs) and for each PR you named with `remy factory start` (ADR-0013), moves every run on (pipeline.ts),
  * and keeps the waiting list in step: a run in progress keeps its session off the list, a held one is a judgment call
- * on it. A start report is taken once: the `starts` state remembers it after its run is dropped. Autonomy is the lower of the repo's and yours (ADR-0006). Step agents count against `maxFactoryAgents`, and
- * a usage limit pauses new ones for a while. A workspace with `autoPickup` also has your own new PRs started without
+ * on it. A run whose change came from a Slack thread keeps its progress out of that thread, and DMs you when it holds
+ * (ADR-0023). A start report is taken once: the `starts` state remembers it after its run is dropped. Autonomy is the
+ * lower of the repo's and yours (ADR-0006). Step agents count against `maxFactoryAgents`, and a usage limit pauses new
+ * ones for a while. A workspace with `autoPickup` also has your own new PRs started without
  * a session or `remy factory start` (auto-pickup.ts, ADR-0018).
  */
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Remy, SessionRef } from "../../sdk/extension";
 import { type Factory, lowerLevel } from "../../sdk/factory";
+import { defang } from "../../shared/notices";
 import { autoPickup, type PickupWorld } from "./auto-pickup";
 import { formatRuns } from "./format";
 import { deploy, deployed, livePickup, mergePr, prDetail, readReports, repoRootOf } from "./live";
@@ -99,6 +102,9 @@ export const createFactory =
     const autonomy = (f: Factory) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
     const label = (r: Run) => `factory:${r.repo.split("/").pop()}#${r.number}`;
 
+    /** Post about a run in the DM, in a thread of the run's own rather than its session's. */
+    const dm = (r: Run, text: string) => remy.post(text, { workspace: r.workspace, session: label(r) });
+
     // Each run's pending ask, so a run that moves on without its answer can withdraw the question.
     const pendingAsks = new Map<string, AbortController>();
     const withdraw = (run: Run) => {
@@ -176,7 +182,16 @@ export const createFactory =
         void (await remy.close(a.name).catch((e) => remy.log("close failed", a.name, e?.message ?? e))),
       reports: readReports,
       ask,
-      notify: async (run, text) => void (await remy.post(text, { workspace: run.workspace, session: run.session })),
+      // A session started from a Slack thread posts there, where others read along: its run says nothing but what you
+      // have to see, and says that in the DM.
+      notify: async (run, text, urgent) => {
+        if (!run.slackTask) await remy.post(text, { workspace: run.workspace, session: run.session });
+        else if (urgent) await dm(run, text);
+      },
+      tellReporter: (run, text) =>
+        remy
+          .tellReporter(run.slackTask!, text)
+          .catch((e) => remy.log("couldn't tell the reporter", run.pr, e?.message ?? e)),
       runs: () => Object.values(runs),
       ...world,
     };
@@ -212,6 +227,26 @@ export const createFactory =
       void remy.emit("factory.run", {
         run: { pr, number, title, repo, session, workspace, state, step, merged, reason },
       });
+    }
+
+    /** Tell you that a run whose progress you don't see waits for you, unless it holds because you just said no. */
+    const tellHeld = (run: Run) =>
+      dm(
+        run,
+        `🛑 *#${run.number} ${defang(run.title)}* waits for you: ${defang(run.reason ?? "")}\nDecide, then \`remy factory retry ${run.pr}\``,
+      ).catch((e) => remy.log("couldn't say it's held", run.pr, e?.message ?? e));
+
+    /** Moves a run on as far as it goes now, and tells the waiting list, the other extensions and you where it is. */
+    async function moveOn(run: Run, f: Factory) {
+      const heldSince = run.stage === "held" ? run.since : undefined;
+      try {
+        await advance(run, f, autonomy(f), env);
+      } catch (e: any) {
+        remy.log("factory step failed", run.pr, e?.message ?? e);
+      }
+      if (run.slackTask && run.stage === "held" && run.since !== heldSince && !run.ask) await tellHeld(run);
+      syncWaitingList(run);
+      announce(run);
     }
 
     /** A run from the first step, when the repo has a factory that may do more than notify. True when it made one. */
@@ -288,13 +323,7 @@ export const createFactory =
             remy.waitingList.remove(url);
             continue;
           }
-          try {
-            await advance(run, f, autonomy(f), env);
-          } catch (e: any) {
-            remy.log("factory step failed", url, e?.message ?? e);
-          }
-          syncWaitingList(run);
-          announce(run);
+          await moveOn(run, f);
         }
         // A factory agent no run is waiting on has nothing left to do: the PR was merged or closed by hand, or the run
         // went on, or is gone. Its PR isn't on the session (it works detached, or on a branch of its own), so the

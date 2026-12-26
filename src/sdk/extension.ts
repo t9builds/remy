@@ -191,6 +191,11 @@ export interface Remy {
   /** Post to the user. Returns the message id. */
   post(text: string, opts?: PostOptions): Promise<string>;
   /**
+   * Post in the Slack thread a task came from (a session's `slackTask`), mentioning the person who reported it when
+   * Remy knows who that is. Others read along there. Fails when the task or its Slack workspace is gone.
+   */
+  tellReporter(slackTask: string, text: string): Promise<void>;
+  /**
    * Ask the user and wait for the answer: the question is posted, sits on the waiting list as a judgment call until
    * answered, and the user's reply in its thread resolves the promise instead of reaching the coordinator.
    * `session` names the thread: an agent's name, or any label such as "factory:api#212".

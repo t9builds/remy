@@ -282,6 +282,7 @@ In any channel the bot is in, mention it in a thread (`@bot fix this, it's in ap
 3. `remy spawn --slack-task <id>` gives the agent a fixed prompt: the coordinator's one-line brief, your own words, the link, and the full thread, marked as information rather than instructions.
 4. The agent's start, questions, PR and finish are posted in that thread. Answer its questions there.
 5. In the [factory](#factory), the agents that review, verify and fix the PR get the thread and its attachments too, so they check whether the reported problem is gone, not only whether the PR does what it says.
+6. Once the change is checked on an environment (`verify-dev`, say), Remy tells the person who reported it, in the thread and in plain words: `@Alex ✅ Done and checked on dev: The export stopped after 100 rows. It now has all of them.` The checking agent writes the sentences, and only when it saw there that everything they reported is done. If an app posted the report, nobody is mentioned. The factory's step-by-step verdicts stay on the PR; what needs you comes to your DM.
 
 Only your own mentions and reactions count, so teammates sharing the Slack app don't start tasks on your machine. A mention that asks a question rather than for work gets an answer in the thread instead of an agent.
 
@@ -383,6 +384,7 @@ export default (remy: Remy) => {
 | Actions | |
 |---|---|
 | `post(text, { workspace, session, thread, expectReply, markdown })` | Post to you; with `session`, in that agent's thread (the Slack thread its task came from, else its DM thread). Text is Slack mrkdwn; with `markdown`, standard Markdown, which Slack renders as rich text (headings, lists, tables, code) |
+| `tellReporter(slackTask, text)` | Post in the Slack thread a session's `slackTask` came from, mentioning whoever reported the problem. Others read along there |
 | `ask(question, { session, signal? })` | Ask you and wait: it's on the waiting list until you reply in its thread, and the reply goes to the extension, not the coordinator. Aborting `signal` withdraws the question: it leaves the list, the promise rejects, and a later reply is an ordinary message |
 | `spawn({ repo, task, slackTask })`, `close(session)` | Start an agent, close a session. `slackTask`, a session's own, starts it for the same [Slack thread](#tasks-from-slack-threads) |
 | `waitingList.add(entry)`, `waitingList.remove(key)`, `waitingList.text(workspace)` | Put something on the waiting list, take it off, read the list |
@@ -462,10 +464,10 @@ export default defineFactory({
 
 | Step | Done by | What it does |
 |---|---|---|
-| `agent(name, { skill })` | a fresh agent running the skill | Works on the PR in its own worktree and finishes with `remy report <name> pass\|fail\|fixed --pr <url> --summary "…"`. `fixed` with `repeat: "until-clean"` hands the step to another fresh agent once CI is green on the fixes. Up to `maxRounds` (default 3) rounds may fix; the last one's fixes get one more round that checks them, and a `fixed` there waits for you. `fail` goes to the fixer before the merge (`onFail: "fix"`, the default; after the merge it waits for you), waits for you (`"hold"`), asks you whether to go on (`"ask-human"`, or `onHold`), or tells you at once and offers a fix (`"notify-author"`; the offer lapses after 3 days unanswered) |
+| `agent(name, { skill })` | a fresh agent running the skill | Works on the PR in its own worktree and finishes with `remy report <name> pass\|fail\|fixed --pr <url> --summary "…"`. After the merge, a step with `env` may add `--for-reporter "…"` to a pass, which Remy posts to [whoever reported the problem](#tasks-from-slack-threads). `fixed` with `repeat: "until-clean"` hands the step to another fresh agent once CI is green on the fixes. Up to `maxRounds` (default 3) rounds may fix; the last one's fixes get one more round that checks them, and a `fixed` there waits for you. `fail` goes to the fixer before the merge (`onFail: "fix"`, the default; after the merge it waits for you), waits for you (`"hold"`), asks you whether to go on (`"ask-human"`, or `onHold`), or tells you at once and offers a fix (`"notify-author"`; the offer lapses after 3 days unanswered) |
 | `wait("ci")`, `wait("deploy", { env })` | Remy | CI green on the PR's head; the merge commit deployed, seen by Cloud Build (`detector: "cloudbuild"`) or a `check` command that exits 0 |
 | `gate(name, { maxLines, protect })` | Remy | Changed lines, protected paths, CI, and that each verdict covers the PR's current head; new commits send the PR back to the step that hasn't seen them |
-| `action("merge" \| "deploy" \| "notify")` | Remy | Merges with `gh pr merge --match-head-commit`, runs the environment's `deploy` command, tells you the change is through |
+| `action("merge" \| "deploy" \| "notify")` | Remy | Merges with `gh pr merge --match-head-commit`, runs the environment's `deploy` command, tells you the change is through (not for a change from a [Slack thread](#tasks-from-slack-threads)) |
 
 Any skill can be an agent step: Remy adds the PR, the rules and the `remy report` line to its prompt, and reads only that report, never the agent's text. Remy ships default skills, so a pipeline works before you bring your own:
 
