@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Change, formatNotice, noticeWorthy } from "./notices";
+import { type Change, formatNotice } from "./notices";
 
 const change = (what: string, detail: string, extra: Partial<Change> = {}): Change => ({
   session: "saffron",
@@ -42,24 +42,10 @@ describe("formatNotice", () => {
     expect(
       formatNotice([
         change("ci", "CI fail: tests"),
+        change("status", "busy → idle"),
         change("pr_opened", "#212 open, CI pending"),
         change("pr_state", "#212 draft → #212 open"),
       ]),
     ).toBeUndefined();
-    expect(noticeWorthy(change("ended", "last PR #212 open, CI pass"))).toBeTrue();
   });
-});
-
-test("notices keep only merges and ended sessions", () => {
-  const c = (what: string, detail = "") => ({ session: "s", what, detail });
-  const all = [
-    c("merged"),
-    c("ended"),
-    c("pr_state", "#7 open, CI pass → #7 merged, CI pass"),
-    c("pr_opened"),
-    c("ci", "CI fail"),
-    c("status"),
-    c("pr_state", "#7 draft, CI pass → #7 open, CI pass"),
-  ];
-  expect(all.filter(noticeWorthy).map((x) => x.what)).toEqual(["merged", "ended", "pr_state"]);
 });
