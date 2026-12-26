@@ -32,6 +32,8 @@ import { snapshotDiff } from "../sessions/changes";
 import { closeAndRecord, closedAsMerged, keepClosed } from "../sessions/close";
 import type { RemyEvent } from "../sessions/events";
 import { githubRepoOf } from "../sessions/git";
+import { loginWarning } from "../sessions/machine";
+import { createRemoteAgents } from "../sessions/remote-agents";
 import { type SessionView, type Snapshot, takeSnapshot } from "../sessions/snapshot";
 import { spawnAgent } from "../sessions/spawn";
 import { noteSession, routedFolder, type Spawned, spawnedEntry } from "../sessions/spawned";
@@ -371,6 +373,34 @@ const pickers = createPickers({
   graceMs: ATTENDED_GRACE_MS,
 });
 
+// ---------- Agents on other machines ----------
+
+/** Hooks report at once; for a remote agent this is what a finished turn or a picker waits at most. */
+const REMOTE_LOOK_MS = 10_000;
+
+const lookAtRemoteAgents = createRemoteAgents({
+  ask: pickers.relay,
+  reported: async ({ id, name, repo, pr, step, model, effort }, verdict) => {
+    if (!pr || !step) return log("a verdict for no step from", name);
+    const session = await refOf(id, repo);
+    await emit([{ name: "session.reported", payload: { session, pr, step, model, effort, ...verdict } }]);
+  },
+  log,
+});
+
+async function followRemoteAgents(): Promise<never> {
+  for (;;) {
+    await lookAtRemoteAgents();
+    await Bun.sleep(REMOTE_LOOK_MS);
+  }
+}
+
+/** Signing in again takes the user a browser and a minute, so they hear of it before the agents move back here. */
+async function warnOfLogin() {
+  const warning = config.t3?.machines?.length ? loginWarning() : undefined;
+  if (warning && !debounced("t3-login", 24 * 60 * 60_000)) await bridgeFor().post(warning);
+}
+
 // ---------- Digest ----------
 
 async function digest() {
@@ -500,6 +530,8 @@ async function observe() {
   observing = true;
   try {
     const next = await takeSnapshot(config);
+    // An agent that is idle by now has handed in its verdict: take it before the factory's tick finds it missing.
+    await lookAtRemoteAgents();
     const prev = lastSnapshot;
     lastSnapshot = next;
     noteThreadSessions(next);
@@ -532,11 +564,13 @@ function newHost() {
       if (!p) throw new Error(`no thread to post in for Slack task "${slackTask}"`);
       await bridge.post(p.text, { thread: p.thread });
     },
-    spawn: ({ slackTask, ...opts }) => {
+    spawn: async ({ slackTask, ...opts }) => {
       const task = slackTask ? findTask(slackTask) : undefined;
       // Without its files (~/.remy/tasks was cleaned up) the agent still has the PR and its own prompt to go by.
       if (slackTask && !task) log("no Slack task", slackTask, "for", opts.task);
-      return spawnAgent({ ...opts, ...(task && spawnFromTask(task, opts)) });
+      const agent = await spawnAgent({ ...opts, ...(task && spawnFromTask(task, opts)) });
+      log("spawned", agent.name, agent.output);
+      return agent;
     },
     close: async (name, opts) => {
       const s = lastSnapshot?.sessions.find((x) => x.name === name) ?? (await agents(0)).find((r) => r.name === name);
@@ -619,6 +653,10 @@ export async function runDaemon() {
   tailEvents();
   await observe(); // the baseline extension events are measured against
   setInterval(observe, Math.max(15, config.tickSeconds) * 1000);
+  void followRemoteAgents();
+  const warn = () => warnOfLogin().catch((e) => log("T3 login warning", e?.message ?? e));
+  void warn();
+  setInterval(warn, 60 * 60_000);
   await digest(); // stores the baseline on first run
   setInterval(digest, config.digestMinutes * 60_000);
 }

@@ -17,6 +17,7 @@ export default (remy: Remy) => {
 | Events | |
 |---|---|
 | `session.started`, `session.asks`, `session.stopped`, `session.ended` | A session appeared, waits for you (a question, or blocked on input), ended its turn (with its last message, and the question if it ended on one), is gone |
+| `session.reported` | A factory step's agent on [another machine](t3.md#on-other-machines) handed in its verdict |
 | `pr.opened`, `pr.ready`, `pr.ci`, `pr.merged` | A session's PR opened, left draft, finished CI (pass or fail), merged |
 | `factory.run` | The factory's run of a PR started, moved to another step, waits for you, merged or ended: its `state` (`running`, `held`, `done`), `step` and `merged` |
 | `message` | You wrote in a workspace, or started a task from a Slack thread |

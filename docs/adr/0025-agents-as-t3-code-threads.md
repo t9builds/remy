@@ -16,7 +16,7 @@ An agent started with `claude --bg` is hard to look into and to steer from anywh
 ## Considered Options
 
 - **Follow the threads as the Claude Code sessions they contain.** Rejected. It needs almost no code, but an agent would vanish and count as ended whenever T3 ends its idle process.
-- **T3's MCP endpoint instead of the command.** Not for this. It has a permission mode and an interrupt, but it needs an OAuth login in a browser. Starting agents on another machine needs it, and is a decision of its own.
+- **T3's MCP endpoint instead of the command.** Not for this. It has a permission mode and an interrupt, but it needs an OAuth login in a browser. Starting agents on another machine needs it, and is a decision of its own ([ADR-0026](0026-agents-on-linked-machines.md)).
 - **Take `spawnPermissionMode: "bypassPermissions"` as the consent.** Rejected. The setting also applies with `t3` off, so switching T3 off would leave agents without permission checks.
 - **Message agents with `SendMessage`.** Rejected for these. It reaches a session only while its process lives, so `remy send` goes through T3, which starts the process again.
 

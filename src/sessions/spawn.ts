@@ -15,6 +15,7 @@ import { PATHS } from "../shared/paths";
 import { startThread } from "../t3/threads";
 import { listAgents } from "./agents";
 import { hasBranch, worktreeBase, worktreeBranch } from "./git";
+import { startOnMachine } from "./machine";
 import { type Nicknames, pickNickname, takenNames } from "./nicknames";
 import type { Spawned } from "./spawned";
 
@@ -98,6 +99,33 @@ export function checkT3Access(config: Pick<Config, "t3">, mode: string | undefin
 export const t3Prompt = (prompt: string, role: string | undefined) =>
   role ? prompt : `${prompt}\n\n---\nHow to end your turns, this one and every later one:\n${TURN_REPORT}`;
 
+/** What a remote step agent hands in instead of running `remy report`, which would write to its own machine's files. */
+const VERDICT = {
+  type: "object",
+  properties: { verdict: { enum: ["pass", "fail", "fixed"] }, summary: { type: "string", minLength: 1 } },
+  required: ["verdict", "summary"],
+  additionalProperties: false,
+};
+
+/**
+ * The result T3 has a remote step agent return, checked against a schema; undefined for agents that report nothing.
+ * `forReporter` only when the prompt asks for `--for-reporter`: given the field, an agent fills it in regardless.
+ */
+export function verdictSchema(prompt: string, role: string | undefined) {
+  if (!role) return undefined;
+  if (!prompt.includes("--for-reporter")) return VERDICT;
+  return { ...VERDICT, properties: { ...VERDICT.properties, forReporter: { type: "string" } } };
+}
+
+/** The first message of an agent on another machine. */
+export const remotePrompt = (prompt: string, role: string | undefined) =>
+  role
+    ? `${prompt}
+
+---
+You run on another machine than Remy, so \`remy report\` can't reach it: don't run it, whatever this prompt or a skill says. Hand in the same as this turn's result instead: \`verdict\` is pass, fail or fixed, \`summary\` what you would give --summary, and \`forReporter\`, if the result has it, what you would give --for-reporter.`
+    : t3Prompt(prompt, role);
+
 /** What starting an agent takes, however it runs. */
 type Start = {
   cwd: string;
@@ -124,10 +152,32 @@ function startBackground(s: Start): Started {
   return { id: output.match(/\b([0-9a-f]{6,}(?:-[0-9a-f-]+)?)\b/i)?.[1], output };
 }
 
+/** On the first of the configured machines that can take the agent, else here; `output` says why not on the others. */
 async function startInT3(s: Start): Promise<Started> {
-  checkT3Access(s.config, s.mode);
   // T3 lists threads by title, where a kitchen name alone says nothing.
   const title = `${s.name} · ${s.label}`;
+  const { started, skipped } = await startOnMachine(
+    {
+      ...s,
+      title,
+      prompt: remotePrompt(s.prompt, s.role),
+      branch: worktreeBranch(s.label),
+      mode: s.mode ?? s.config.spawnPermissionMode,
+      result: verdictSchema(s.prompt, s.role),
+    },
+    s.config.t3 ?? {},
+  );
+  const why = skipped.length ? ` (${skipped.join("; ")})` : "";
+  if (!started) {
+    const here = await startHere(s, title);
+    return { ...here, output: `${here.output}${why && ` on this machine${why}`}` };
+  }
+  const { id, link, machine, run } = started;
+  return { id, t3: { title, link, machine, run }, output: `T3 thread ${id} on ${machine.label}${why}` };
+}
+
+async function startHere(s: Start, title: string): Promise<Started> {
+  checkT3Access(s.config, s.mode);
   const worktree = s.worktree ? { base: await worktreeBase(s.cwd), branch: worktreeBranch(s.label) } : undefined;
   const { model, effort, cwd: repo } = s;
   const thread = await startThread({ repo, title, prompt: t3Prompt(s.prompt, s.role), model, effort, worktree });
@@ -166,9 +216,10 @@ export async function spawnAgent(opts: {
   let label = slug(`${basename(cwd)}-${opts.task.split(/\s+/).slice(0, 4).join(" ")}`);
   const base = label;
   const inT3 = startsInT3(config);
-  // T3 keeps its worktrees elsewhere, but the branch would collide.
+  // T3 keeps its worktrees elsewhere, but the branch would collide, and those on other machines only Remy's record knows.
+  const remote = new Set(Object.values(readJson<Spawned>(PATHS.spawned, {})).map((x) => x.t3?.machine && x.label));
   const used = (l: string) =>
-    existsSync(join(cwd, ".claude", "worktrees", l)) || (inT3 && hasBranch(cwd, worktreeBranch(l)));
+    existsSync(join(cwd, ".claude", "worktrees", l)) || (inT3 && (hasBranch(cwd, worktreeBranch(l)) || remote.has(l)));
   for (let i = 2; used(label); i++) label = `${base}-${i}`;
 
   const prompt = opts.prompt ?? config.spawnTemplate.replaceAll("{task}", opts.taskText ?? opts.task);
@@ -187,10 +238,11 @@ export async function spawnAgent(opts: {
     slack: opts.slack,
     role: opts.role,
     pr: opts.pr,
+    step: opts.step,
     model,
     effort,
     t3,
   };
   writeJson(PATHS.spawned, spawned);
-  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link };
+  return { name, label, id, cwd, worktree, output, model, effort, link: t3?.link, machine: t3?.machine?.label };
 }

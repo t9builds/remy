@@ -5,7 +5,7 @@ import { readJson } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 import { listAgents } from "./agents";
 import { type RemyEvent, readEvents } from "./events";
-import { gitInfo, prInfo } from "./git";
+import { githubRepoOf, gitInfo, prInfo } from "./git";
 import { GITBUTLER_WORKSPACE, resolveBranch } from "./gitbutler";
 import { aboutOf, type Nicknames } from "./nicknames";
 import { type Spawned, spawnedEntry } from "./spawned";
@@ -19,6 +19,8 @@ export type SessionView = {
   /** Where to open an agent in T3, and why its last turn failed there. */
   link?: string;
   error?: string;
+  /** The linked machine an agent in T3 runs on. */
+  machine?: string;
   /** Claude Code's id of the session inside its thread, while that one's process lives. */
   claudeSession?: string;
   cwd: string;
@@ -58,7 +60,8 @@ export async function takeSnapshot(config = loadConfig()): Promise<Snapshot> {
     agents.map(async (a): Promise<SessionView> => {
       const ev = latest.get(a.sessionId);
       const cwd = ev?.cwd && ev.ts >= a.startedAt ? ev.cwd : a.cwd;
-      const git = await gitInfo(cwd);
+      // An agent on another machine has its checkout there: `cwd` is the repo's here, on some branch of the user's.
+      const git = a.machine ? { repo: githubRepoOf(cwd), branch: a.branch } : await gitInfo(cwd);
       // A GitButler workspace has every session on one branch; the session's own commands say which is its.
       const branch = await resolveBranch(git.branch, cwd, ev?.transcript_path);
       const pr = branch && !NO_PR_BRANCHES.has(branch) ? await prInfo(cwd, branch) : undefined;
@@ -70,6 +73,7 @@ export async function takeSnapshot(config = loadConfig()): Promise<Snapshot> {
         status: a.status ?? "ended",
         link: a.link,
         error: a.error,
+        machine: a.machine,
         claudeSession: a.claudeSession,
         cwd,
         startedAt: a.startedAt,

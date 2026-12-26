@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { T3 } from "../t3/cli";
-import { type AgentRow, joinRows, threadRows } from "./agents";
+import type { CallTool } from "../t3/mcp";
+import { type AgentRow, joinRows, remoteRows, threadRows } from "./agents";
 import type { Spawned } from "./spawned";
 
 const agent = (over: Partial<Spawned[string]> = {}): Spawned[string] => ({
@@ -67,4 +68,16 @@ test("Claude Code's own row of an agent in T3 is left out, by title and then by 
   expect(joinRows(rows, [], spawned).map((r) => r.sessionId)).toEqual(["c"]);
   const row = { ...claude("mcp:1", "basil"), kind: "t3" };
   expect(joinRows(rows, [row], spawned)[1]).toMatchObject({ sessionId: "mcp:1", claudeSession: "a" });
+});
+
+test("an agent on another machine is a row with that machine and its branch there; one T3 can't reach stays", async () => {
+  const machine = { id: "env-1", label: "Laptop" };
+  const spawned = { basil: agent({ t3: { title: "b", link: "https://t3/1", machine } }), sage: agent({ id: "mcp:2" }) };
+  const thread = { status: "running", settled: false, archived: false, branch: "fix", pendingRequestCount: 0 };
+  const call: CallTool = async () => ({ thread, recentRuns: [], items: [] });
+  const row = { sessionId: "mcp:1", name: "basil", kind: "t3", cwd: "/r", link: "https://t3/1", machine: "Laptop" };
+  expect(await remoteRows(spawned, call)).toMatchObject([{ ...row, status: "busy", branch: "fix" }]);
+  const asleep: CallTool = () => Promise.reject(new Error("no answer"));
+  expect(await remoteRows(spawned, asleep)).toMatchObject([{ ...row, status: "unreachable" }]);
+  expect(await threadRows({ basil: spawned.basil }, () => Promise.reject(new Error("asked")))).toEqual([]);
 });

@@ -15537,6 +15537,7 @@ var PATHS = {
   waitingList: join(REMY_DIR, "queue.json"),
   spawned: join(REMY_DIR, "spawned.json"),
   nicknames: join(REMY_DIR, "nicknames.json"),
+  t3Login: join(REMY_DIR, "t3-login.json"),
   mcpConfig: join(REMY_DIR, "mcp.json"),
   log: join(REMY_DIR, "daemon.log"),
   socket: join(REMY_DIR, "daemon.sock"),

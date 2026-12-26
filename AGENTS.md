@@ -29,7 +29,7 @@ entrypoints `dist/` is built from.
 | `link/` | The socket protocol between the daemon and its clients (the channel, the CLI) |
 | `messengers/` | Slack and Telegram behind the `Messenger` contract (`messenger.ts`) |
 | `sessions/` | What Remy knows about sessions: snapshots, changes, names, spawning and closing agents, the waiting list |
-| `t3/` | T3 Code, through its `t3` command: starting, listing, messaging and settling threads. Optional, off by default |
+| `t3/` | T3 Code: starting, listing, messaging and settling threads, here through its `t3` command and on linked machines through its MCP endpoint. Optional, off by default |
 | `config/` | Loading and saving `~/.remy/config.json`, routing sessions to workspaces, tokens, repo lookup |
 | `sdk/` | The public surface: the extension API and the `remy/factory` DSL, with their own types and the config schema |
 | `extension-host/` | Loading extensions and running them in the daemon |
@@ -38,9 +38,8 @@ entrypoints `dist/` is built from.
 
 Imports point toward `sdk/`. `cli/` and `daemon/` compose the rest, and nothing imports them. `sessions/`,
 `messengers/`, `link/` and `extension-host/` stay out of each other (`link/` uses only the `Messenger` types), and all
-of them build on `config/`, `shared/` and `sdk/`. `t3/` knows threads, not agents: only `sessions/` and `remy doctor`
-use it. `sdk/` imports nothing of Remy's. A built-in extension acts through
-the Remy API like anyone's extension: it imports `sdk/`, `shared/` and its own files. When it needs more, add that to
+of them build on `config/`, `shared/` and `sdk/`. `t3/` knows threads, not agents: only `sessions/`, `remy t3` and
+`remy doctor` use it. `sdk/` imports nothing of Remy's. A built-in extension acts through the Remy API like anyone's extension: it imports `sdk/`, `shared/` and its own files. When it needs more, add that to
 `sdk/extension.ts` and implement it in `extension-host/host.ts`. The core reaches built-ins only through
 `extensions/index.ts`; the exceptions are `cli/commands/factory.ts` and `cli/commands/trace.ts`, which use the
 factory's own modules to read and write its files, so `remy factory`, `remy report` and `remy trace` work while the

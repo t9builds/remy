@@ -18,7 +18,7 @@ import { type Factory, lowerLevel } from "../../sdk/factory";
 import { defang } from "../../shared/notices";
 import { autoPickup, type PickupWorld } from "./auto-pickup";
 import { formatRuns } from "./format";
-import { deploy, deployed, livePickup, mergePr, prDetail, readReports, repoRootOf } from "./live";
+import { appendReport, deploy, deployed, headOf, livePickup, mergePr, prDetail, readReports, repoRootOf } from "./live";
 import { type Loaded, loadFactory } from "./load";
 import { advance, type Env, fixOfferLapsed, isActive, type Run, YES } from "./pipeline";
 
@@ -340,6 +340,13 @@ export const createFactory =
         save();
         ticking = false;
       }
+    });
+
+    // A step agent on another machine, whose verdict the daemon brings: from here it is as if it had run `remy report`.
+    remy.on("session.reported", async ({ session, pr, step, verdict, summary, forReporter, model, effort, late }) => {
+      // Named, the head now would vouch for commits pushed since; the gate has a pass without one checked again.
+      const head = late ? undefined : await headOf(pr);
+      appendReport({ pr, step, verdict, summary, forReporter, head, session: session.sessionId, model, effort });
     });
 
     // A step agent or fixer that stopped on a usage limit: pause new agents, and give its work to a fresh one later.

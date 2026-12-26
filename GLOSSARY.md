@@ -31,6 +31,10 @@ _Avoid_: worker, bot
 An agent's conversation in T3 Code, when `t3` in the config has Remy start agents there. Its id is the agent's; the Claude Code process inside it comes and goes ([ADR-0025](docs/adr/0025-agents-as-t3-code-threads.md)). Slack's threads are always "Slack thread" or "the agent's thread" in chat.
 _Avoid_: T3 session, chat
 
+**Machine**:
+A computer linked to Remy's own in T3 Code and listed in `t3.machines`, where agents start before they start on Remy's ([ADR-0026](docs/adr/0026-agents-on-linked-machines.md)).
+_Avoid_: environment (T3's word; Remy's environments are where a PR is deployed), host, node
+
 **Models**:
 The model and effort each session Remy starts runs on (`claude --model`, `--effort`), chosen by the step it is for: a pipeline step's name, `fix`, `resolve`, or `implement` and `coordinator` for the two kinds Remy starts outside a pipeline. A repo's `factory.ts` wins over your config, which wins over Remy's defaults ([ADR-0019](docs/adr/0019-remy-picks-each-sessions-model.md)).
 _Avoid_: tier, profile

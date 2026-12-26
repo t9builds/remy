@@ -22,6 +22,8 @@ export const PATHS = {
   waitingList: join(REMY_DIR, "queue.json"),
   spawned: join(REMY_DIR, "spawned.json"),
   nicknames: join(REMY_DIR, "nicknames.json"),
+  /** Remy's login at the T3 server's MCP endpoint, a secret like the tokens (`remy t3 login`). */
+  t3Login: join(REMY_DIR, "t3-login.json"),
   mcpConfig: join(REMY_DIR, "mcp.json"),
   /** The daemon's log; the coordinator's channel writes here too. */
   log: join(REMY_DIR, "daemon.log"),
