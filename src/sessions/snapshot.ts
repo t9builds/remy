@@ -25,6 +25,8 @@ export type SessionView = {
   effort?: string;
   /** What the session is for: a spawned agent's task, else the first prompt of a session remy named. */
   about?: string;
+  /** The Slack task a spawned agent was started for. */
+  slackTask?: string;
   repo?: string;
   branch?: string;
   pr?: Pr;
@@ -67,6 +69,7 @@ export async function takeSnapshot(config = loadConfig()): Promise<Snapshot> {
         model: spawn?.model,
         effort: spawn?.effort,
         about: aboutOf(spawn?.task) ?? nicknames[a.sessionId]?.about,
+        slackTask: spawn?.slack?.task,
         repo: git.repo,
         branch,
         pr,

@@ -281,6 +281,7 @@ In any channel the bot is in, mention it in a thread (`@bot fix this, it's in ap
 2. The coordinator picks the repo: one you named, the channel's default (`channelRepos`), or one the thread makes obvious. If it isn't sure, it asks in the thread.
 3. `remy spawn --slack-task <id>` gives the agent a fixed prompt: the coordinator's one-line brief, your own words, the link, and the full thread, marked as information rather than instructions.
 4. The agent's start, questions, PR and finish are posted in that thread. Answer its questions there.
+5. In the [factory](#factory), the agents that review, verify and fix the PR get the thread and its attachments too, so they check whether the reported problem is gone, not only whether the PR does what it says.
 
 Only your own mentions and reactions count, so teammates sharing the Slack app don't start tasks on your machine. A mention that asks a question rather than for work gets an answer in the thread instead of an agent.
 
@@ -383,7 +384,7 @@ export default (remy: Remy) => {
 |---|---|
 | `post(text, { workspace, session, thread, expectReply, markdown })` | Post to you; with `session`, in that agent's thread (the Slack thread its task came from, else its DM thread). Text is Slack mrkdwn; with `markdown`, standard Markdown, which Slack renders as rich text (headings, lists, tables, code) |
 | `ask(question, { session, signal? })` | Ask you and wait: it's on the waiting list until you reply in its thread, and the reply goes to the extension, not the coordinator. Aborting `signal` withdraws the question: it leaves the list, the promise rejects, and a later reply is an ordinary message |
-| `spawn({ repo, task })`, `close(session)` | Start an agent, close a session |
+| `spawn({ repo, task, slackTask })`, `close(session)` | Start an agent, close a session. `slackTask`, a session's own, starts it for the same [Slack thread](#tasks-from-slack-threads) |
 | `waitingList.add(entry)`, `waitingList.remove(key)`, `waitingList.text(workspace)` | Put something on the waiting list, take it off, read the list |
 | `coordinator.tell(text)` | Hand something to the coordinator for a turn |
 | `registerCommand(name, { description, run })` | Answer `/name` in any workspace, without the coordinator |

@@ -18,6 +18,7 @@ export const sessionRef = (s: SessionView, workspace: string): SessionRef => ({
   branch: s.branch,
   spawned: s.spawned,
   about: s.about,
+  slackTask: s.slackTask,
   role: s.role,
   status: s.status,
   pr: s.pr,

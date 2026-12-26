@@ -126,6 +126,7 @@ export const createFactory =
             const spawned = await remy.spawn({
               repo: r.repoDir,
               task: `Fix ${r.pr} ("${r.title}") after it failed ${failed?.step ?? "a check"}: ${failed?.summary ?? r.reason ?? ""}`,
+              slackTask: r.slackTask,
             });
             await remy.post(`Started *${spawned.name}* on a fix for #${r.number}.`, { workspace: r.workspace });
           }
@@ -160,6 +161,7 @@ export const createFactory =
             worktree: true,
             step: step.name,
             models: loaded.get(run.repoDir)?.factory?.models,
+            slackTask: run.slackTask,
           });
           return { name: r.name, id: r.id, model: r.model, effort: r.effort };
         } catch (e: any) {
@@ -220,6 +222,8 @@ export const createFactory =
       const had = runs[fields.pr];
       runs[fields.pr] = {
         ...fields,
+        // A run started over by hand (`remy factory start`) has no session to say what its PR was for.
+        slackTask: fields.slackTask ?? had?.slackTask,
         step: 0,
         round: 1,
         stage: "running",
@@ -256,6 +260,7 @@ export const createFactory =
             session: s.name,
             workspace: s.workspace,
             about: s.about,
+            slackTask: s.slackTask,
             head: pr.head!,
           });
         }
