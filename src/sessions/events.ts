@@ -20,7 +20,8 @@ export type RemyEvent = {
   permission_mode?: string;
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+/** More than `KEEP_LINES` of the longest lines (about 5 KB, cli/hook.ts), or every append would cut the file again. */
+const MAX_BYTES = 10 * 1024 * 1024;
 const KEEP_LINES = 2000;
 
 /** Add an event to the file, which is cut back to its newest lines once it grows past `MAX_BYTES`. */

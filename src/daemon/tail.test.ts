@@ -37,7 +37,7 @@ test("passes on lines appended from now on, each once it is complete", async () 
 
 test("after the hooks rotate the file, only the event that is new is passed on", async () => {
   const old = (n: number) => JSON.stringify({ ts: n, event: "Stop", session_id: "s", last: "x".repeat(1500) });
-  const before = `${Array.from({ length: 3600 }, (_, n) => old(n)).join("\n")}\n`; // past the size events.ts rotates at
+  const before = `${Array.from({ length: 7200 }, (_, n) => old(n)).join("\n")}\n`; // past the size events.ts rotates at
   const { dir, path, seen } = follow(before);
   const append = (ts: number) =>
     Bun.spawn(

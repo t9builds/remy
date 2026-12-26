@@ -532,19 +532,20 @@ test("a fix offer nobody answers expires: the run ends and its question leaves t
   const fresh = asking(8, 1);
   const { h, saved, posts } = await hostWithRuns([old, fresh], { extensions: { repos: ["api-expire"] } });
   const keys = () => h.waitingEntries().map((e) => e.key);
+  const session = (run: Run) => `factory:api#${run.number}@${run.since.toString(36)}`;
   // Restarted: the lapsed offer is not posted again, the 1-day-old one waits for its answer again.
   await Bun.sleep(0);
   expect(posts).toEqual(["Start an agent on a fix? Reply yes."]);
-  expect(keys()).not.toContain("ask:factory:api#7");
-  expect(keys()).toContain("ask:factory:api#8");
+  expect(keys()).not.toContain(`ask:${session(old)}`);
+  expect(keys()).toContain(`ask:${session(fresh)}`);
   await h.emit("tick", { at: 1 });
   expect(saved()[old.pr]).toMatchObject({ stage: "done", reason: "no answer to the fix offer in 3 days" });
   expect(saved()[old.pr]!.ask).toBeUndefined();
-  expect(keys()).not.toContain("ask:factory:api#7");
+  expect(keys()).not.toContain(`ask:${session(old)}`);
   expect(saved()[fresh.pr]).toMatchObject({ stage: "asking" });
-  expect(keys()).toContain("ask:factory:api#8");
+  expect(keys()).toContain(`ask:${session(fresh)}`);
   // The user answers after the expiry: the reply is not consumed (it reaches the coordinator), nothing starts.
-  expect(h.answer("factory:api#7", "yes")).toBe(false);
+  expect(h.answer(session(old), "yes")).toBe(false);
   await new Promise((r) => setTimeout(r, 10));
   expect(saved()[old.pr]).toMatchObject({ stage: "done", reason: "no answer to the fix offer in 3 days" });
 });
@@ -559,12 +560,13 @@ test("a fix offer that lapses while it is on the waiting list is withdrawn witho
     ask: { purpose: "fix" as const, question: "Start an agent on a fix? Reply yes." },
   };
   const { h, saved, logs } = await hostWithRuns([run], { extensions: { repos: ["api-lapse"] } });
-  expect(h.waitingEntries().map((e) => e.key)).toContain("ask:factory:api#7");
+  const key = `ask:factory:api#7@${run.since.toString(36)}`;
+  expect(h.waitingEntries().map((e) => e.key)).toContain(key);
   await Bun.sleep(100);
   await h.emit("tick", { at: 1 });
   await Bun.sleep(10);
   expect(saved()[run.pr]).toMatchObject({ stage: "done" });
-  expect(h.waitingEntries().map((e) => e.key)).not.toContain("ask:factory:api#7");
+  expect(h.waitingEntries().map((e) => e.key)).not.toContain(key);
   // Withdrawing the question is not a failure to log.
   expect(logs.filter((l) => l.includes("ask failed"))).toEqual([]);
 });
@@ -688,6 +690,71 @@ test("a `remy factory start` that restarts a held run remembers its agents as ea
   await s.h.emit("tick", { at: 1 });
   expect(s.saved().runs[url]).toMatchObject({ stage: "running", step: 0, head: "bbb" });
   expect(s.saved().runs[url].earlier).toEqual([{ name: "older", id: "o1" }, { name: "old-agent" }]);
+});
+
+const ASKS = `import { action, defineFactory } from "remy/factory";
+export default defineFactory({
+  autonomy: "deploy-prod",
+  environments: { prod: { url: "https://x.test", detect: "true", deploy: "true" } },
+  steps: [action("merge"), action("deploy", { env: "prod" })],
+});
+`;
+
+test("a question overtaken by a merge by hand is withdrawn, the next one is asked, and a late yes to the old one approves nothing", async () => {
+  const root = repo("api-overtaken", ASKS);
+  const merge = {
+    ...savedRun(root, 7, "asking"),
+    since: Date.now() - 60_000,
+    ask: { purpose: "approve" as const, question: "Merge for #7?" },
+  };
+  const deploys: string[] = [];
+  const { h, saved, posts } = await hostWithRuns(
+    [merge],
+    { autonomy: "verify", extensions: { repos: ["api-overtaken"] } },
+    {
+      pr: async () => ({ state: "MERGED", mergeSha: "abc1234" }) as PrDetail,
+      deployed: async () => ({ status: "none" }),
+      deploy: async (sha) => (deploys.push(sha), { ok: true, out: "" }),
+      notify: async () => {},
+      reports: () => [],
+    },
+  );
+  const open = () => h.waitingEntries().filter((e) => e.key.startsWith("ask:"));
+  const old = open()[0]!;
+  expect(old.why).toContain("Merge for #7?");
+  await h.emit("tick", { at: 1 });
+  expect(posts).toEqual(["Merge for #7?", expect.stringContaining("Deploy to prod for #7")]);
+  expect(open().map((e) => e.why)).toEqual([expect.stringContaining("Deploy to prod for #7")]);
+
+  // A reply to the old question's message, which Telegram still tags with its session, is an ordinary message.
+  expect(h.answer(old.session!, "yes")).toBe(false);
+  await Bun.sleep(0);
+  await h.emit("tick", { at: 2 });
+  expect(saved()[merge.pr]).toMatchObject({ stage: "asking", approved: [] });
+  expect(deploys).toEqual([]);
+
+  expect(h.answer(open()[0]!.session!, "yes")).toBe(true);
+  await Bun.sleep(0);
+  await h.emit("tick", { at: 3 });
+  expect(deploys).toEqual(["abc1234"]);
+});
+
+test("a question overtaken by a merge by hand is withdrawn even when nothing is asked next", async () => {
+  const root = repo("api-overtaken-quiet", STEPS);
+  const run = { ...savedRun(root, 7, "asking"), ask: { purpose: "approve" as const, question: "go on?" } };
+  const { h } = await hostWithRuns(
+    [run],
+    { extensions: { repos: ["api-overtaken-quiet"] } },
+    {
+      pr: async () => ({ state: "MERGED", mergeSha: "abc1234" }) as PrDetail,
+      canStartAgent: () => false,
+      reports: () => [],
+    },
+  );
+  const asks = () => h.waitingEntries().filter((e) => e.key.startsWith("ask:"));
+  expect(asks()).toHaveLength(1);
+  await h.emit("tick", { at: 1 });
+  expect(asks()).toEqual([]);
 });
 
 /** A factory with one review step (`options` added to it), on a PR whose head and reports the test moves. */

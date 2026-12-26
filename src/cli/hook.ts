@@ -40,7 +40,7 @@ export async function runHook() {
     session_id: input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
-    last: trim(input.last_assistant_message, 1500),
+    last: trim(input.last_assistant_message, 3000, 1500),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode,
   };
@@ -91,7 +91,8 @@ function answered(input: Record<string, any>): string | undefined {
     .join("\n");
 }
 
-function trim(s: unknown, n: number): string | undefined {
+/** The first `n` characters, and the last `end`: a turn's question comes at its end. */
+function trim(s: unknown, n: number, end = 0): string | undefined {
   if (typeof s !== "string" || !s) return undefined;
-  return s.length > n ? `${s.slice(0, n)}…` : s;
+  return s.length > n + end ? `${s.slice(0, n)}…${s.slice(s.length - end)}` : s;
 }

@@ -36,8 +36,8 @@ export type Snapshot = { takenAt: number; sessions: SessionView[] };
 /** Branches that never head a PR: trunks, and a GitButler workspace whose session named no branch of its own. */
 export const NO_PR_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk", GITBUTLER_WORKSPACE]);
 
-export async function takeSnapshot(): Promise<Snapshot> {
-  const config = loadConfig();
+/** The daemon passes the config it runs with, so a config.json broken by a later edit doesn't stop its looks. */
+export async function takeSnapshot(config = loadConfig()): Promise<Snapshot> {
   const spawned = readJson<Spawned>(PATHS.spawned, {});
   const nicknames = readJson<Nicknames>(PATHS.nicknames, {});
   const agents = (await listAgents()).filter(

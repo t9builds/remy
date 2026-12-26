@@ -440,8 +440,17 @@ function configModels(config) {
 function expandHome(p) {
   return resolve2(p.trim().replace(/^~(?=$|\/)/, homedir2()));
 }
+function readConfig() {
+  try {
+    return JSON.parse(readFileSync2(PATHS.config, "utf8"));
+  } catch (e) {
+    if (e?.code === "ENOENT")
+      return {};
+    throw new Error(`${PATHS.config} can't be read: ${e?.message ?? e}. Fix it by hand; Remy left it as it is.`);
+  }
+}
 function loadConfig() {
-  const raw = readJson(PATHS.config, {});
+  const raw = readConfig();
   const config = { ...DEFAULTS, ...raw };
   if (!raw.workspaces && raw.slackUserId)
     config.workspaces = [{ name: "default", slack: { userId: raw.slackUserId, transport: "poll" } }];
@@ -798,9 +807,11 @@ function turnText(name, last, question) {
     return;
   let cut = said;
   if (said.length > MAX_LAST) {
-    let kept = `${said.slice(0, MAX_LAST)}\u2026`;
+    let kept = question ? `\u2026${said.slice(-MAX_LAST)}` : `${said.slice(0, MAX_LAST)}\u2026`;
     if ((kept.match(/```/g)?.length ?? 0) % 2)
-      kept += "\n```";
+      kept = question ? `\`\`\`
+${kept}` : `${kept}
+\`\`\``;
     cut = `${kept}
 
 _(cut; \`claude logs ${name}\` has all of it)_`;
@@ -1983,14 +1994,21 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   const autonomy = (f) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
   const label = (r) => `factory:${r.repo.split("/").pop()}#${r.number}`;
   const pendingAsks = new Map;
+  const withdraw = (run) => {
+    pendingAsks.get(run.pr)?.abort();
+    pendingAsks.delete(run.pr);
+  };
   function ask(run, question) {
+    withdraw(run);
+    const asked = run.ask;
     const ctl = new AbortController;
     pendingAsks.set(run.pr, ctl);
-    remy.ask(question, { session: label(run), workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
+    const session = `${label(run)}@${run.since.toString(36)}`;
+    remy.ask(question, { session, workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
       if (pendingAsks.get(run.pr) === ctl)
         pendingAsks.delete(run.pr);
       const r = runs[run.pr];
-      if (!r?.ask || r.ask.answer !== undefined)
+      if (!r?.ask || r.ask !== asked || r.ask.answer !== undefined)
         return;
       if (r.ask.purpose === "fix" && YES.test(answer)) {
         const failed = r.reports.findLast((x) => x.verdict === "fail");
@@ -2000,7 +2018,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
         });
         await remy.post(`Started *${spawned.name}* on a fix for #${r.number}.`, { workspace: r.workspace });
       }
-      r.ask.answer = answer;
+      asked.answer = answer;
       save();
     }).catch((e) => {
       if (pendingAsks.get(run.pr) === ctl)
@@ -2045,11 +2063,10 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   };
   function syncWaitingList(run) {
     const base = { key: run.pr, label: run.session, session: run.session, workspace: run.workspace, url: run.pr };
-    if (run.stage === "done") {
-      pendingAsks.get(run.pr)?.abort();
-      pendingAsks.delete(run.pr);
+    if (run.stage !== "asking")
+      withdraw(run);
+    if (run.stage === "done")
       return remy.waitingList.remove(run.pr);
-    }
     if (run.stage === "held")
       return remy.waitingList.add({
         ...base,
@@ -3285,10 +3302,6 @@ class ChannelWatcher {
       await this.scanChannel(ch);
     if (!this.reactionsOff)
       await this.scanReactions();
-    const old = Date.now() - 14 * 24 * 3600000;
-    for (const [k, at] of Object.entries(state.handled))
-      if (at < old)
-        delete state.handled[k];
   }
   async scanChannel(ch) {
     const msgs = await this.slack.recent(ch.id, 100);
@@ -4437,7 +4450,7 @@ function formatSession(x, now = Date.now(), paint = PLAIN) {
 
 // src/sessions/events.ts
 import { appendFileSync as appendFileSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
-var MAX_BYTES = 5 * 1024 * 1024;
+var MAX_BYTES = 10 * 1024 * 1024;
 var KEEP_LINES = 2000;
 function appendEvent(ev) {
   ensureDir();
@@ -4760,8 +4773,7 @@ function noteSession(spawned, sessionId, transcript) {
 
 // src/sessions/snapshot.ts
 var NO_PR_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk", GITBUTLER_WORKSPACE]);
-async function takeSnapshot() {
-  const config = loadConfig();
+async function takeSnapshot(config = loadConfig()) {
   const spawned = readJson(PATHS.spawned, {});
   const nicknames = readJson(PATHS.nicknames, {});
   const agents = (await listAgents()).filter((a) => a.name !== config.coordinatorName && !spawnedEntry(spawned, a.name, a.sessionId)?.merged);
@@ -4844,9 +4856,9 @@ function diff(prev, next) {
       add(p, "ended", p.pr ? `last PR ${prLabel(p.pr)}` : "session closed");
   return changes;
 }
-async function snapshotDiff() {
+async function snapshotDiff(config) {
   const prev = readJson(PATHS.snapshot, undefined);
-  const snapshot = await takeSnapshot();
+  const snapshot = await takeSnapshot(config);
   writeJson(PATHS.snapshot, snapshot);
   return { snapshot, changes: diff(prev, snapshot), first: !prev };
 }
@@ -5679,7 +5691,7 @@ var pickers = createPickers({
 });
 async function digest() {
   try {
-    const { snapshot, changes: diffed, first } = await snapshotDiff();
+    const { snapshot, changes: diffed, first } = await snapshotDiff(config);
     await refreshWaitingList(snapshot);
     if (first)
       return;
@@ -5705,7 +5717,7 @@ var waitingListText = (snap, workspace) => composeWaitingList(snap, workspace, h
 function refreshWaitingList(snapshot) {
   waitingListRun = waitingListRun.then(async () => {
     try {
-      const snap = snapshot ?? await takeSnapshot();
+      const snap = snapshot ?? await takeSnapshot(config);
       const state = readJson(PATHS.waitingList, {});
       for (const [name, b] of bridges) {
         state[name] = await showWaitingList(b, state[name], waitingListText(snap, name), (...a) => log(...a, name));
@@ -5762,7 +5774,7 @@ async function observe() {
     return log("observe: the last look is still running; skipping");
   observing = true;
   try {
-    const next = await takeSnapshot();
+    const next = await takeSnapshot(config);
     const prev = lastSnapshot;
     lastSnapshot = next;
     await emit(snapshotEvents(prev, next, viewWorkspace));
@@ -5804,7 +5816,7 @@ function newHost() {
     sessions: () => (lastSnapshot?.sessions ?? []).map((s) => sessionRef(s, viewWorkspace(s))),
     config,
     waitingListChanged: () => scheduleWaitingList(1000),
-    waitingListText: async (workspace) => waitingListText(await takeSnapshot(), workspace),
+    waitingListText: async (workspace) => waitingListText(await takeSnapshot(config), workspace),
     log,
     stateDir: join10(REMY_DIR, "state")
   });
@@ -6017,7 +6029,13 @@ async function daemon(args) {
 // src/cli/commands/factory.ts
 import { existsSync as existsSync10 } from "fs";
 import { join as join11 } from "path";
-var disabledNote = (what) => loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+var disabledNote = (what) => {
+  try {
+    return loadConfig().extensions?.disabled?.includes("factory") ? import_picocolors.default.yellow(`! The factory is disabled (extensions.disabled in ${PATHS.config}), so ${what}.`) : undefined;
+  } catch (e) {
+    return import_picocolors.default.yellow(`! ${e.message}`);
+  }
+};
 var pickupNote = (s) => pickupWorkspaces(loadConfig().workspaces).length ? formatPickup(s, existsSync10(PATHS.autoPickupDisabled)) : undefined;
 var say = (...lines) => console.log(lines.filter(Boolean).join(`
 `));
@@ -6915,7 +6933,7 @@ async function runHook() {
     session_id: input.session_id,
     cwd: input.cwd,
     message: trim(input.message ?? answered(input), 500),
-    last: trim(input.last_assistant_message, 1500),
+    last: trim(input.last_assistant_message, 3000, 1500),
     transcript_path: input.transcript_path,
     permission_mode: input.permission_mode
   };
@@ -6956,10 +6974,10 @@ function answered(input) {
   return Object.entries(answers).map(([q, a]) => `${q} \u2192 ${a}`).join(`
 `);
 }
-function trim(s, n) {
+function trim(s, n, end = 0) {
   if (typeof s !== "string" || !s)
     return;
-  return s.length > n ? `${s.slice(0, n)}\u2026` : s;
+  return s.length > n + end ? `${s.slice(0, n)}\u2026${s.slice(s.length - end)}` : s;
 }
 
 // src/cli/setup.ts

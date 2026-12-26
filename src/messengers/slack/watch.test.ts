@@ -326,3 +326,23 @@ test("the state is saved once a task_request is out, so a restart doesn't send i
   await w.scan().catch(() => {});
   expect(JSON.parse(saved).undelivered).toBeUndefined();
 });
+
+test("a trigger emoji stays handled for good: neither time nor the message coming back into view fires it again", async () => {
+  const s = fakeSlack();
+  const old = s.say("UALEX", "export fails"); // reacted to before the first scan
+  old.reactions = [{ name: "mouse", users: [ME] }];
+  const { w, fired, state } = watcher(s);
+  await w.scan();
+  const bug = s.say("UALEX", "checkout button does nothing");
+  bug.reactions = [{ name: "mouse", users: [ME] }];
+  await w.scan();
+  expect(fired.map((t) => t.message.ts)).toEqual([bug.ts]);
+  // Three weeks on, with both messages out of view for a while.
+  for (const k of Object.keys(state.handled)) state.handled[k]! -= 21 * 24 * 3600_000;
+  const msgs = s.top.splice(0);
+  await w.scan();
+  s.top.push(...msgs);
+  await w.scan();
+  await w.scan();
+  expect(fired.length).toBe(1);
+});
