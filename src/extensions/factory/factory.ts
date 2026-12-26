@@ -139,8 +139,10 @@ export const createFactory =
             role: "factory",
             pr: run.pr,
             worktree: true,
+            step: step.name,
+            models: loaded.get(run.repoDir)?.factory?.models,
           });
-          return { name: r.name, id: r.id };
+          return { name: r.name, id: r.id, model: r.model, effort: r.effort };
         } catch (e: any) {
           if (spawnHitUsageLimit(String(e?.message))) backoffUntil = Date.now() + BACKOFF_MS;
           throw e;

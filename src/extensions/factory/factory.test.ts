@@ -108,6 +108,9 @@ test("which PRs the factory takes on", () => {
   expect(isReady(ref({ pr: undefined }))).toBeFalse();
 });
 
+/** What the factory asked `remy.spawn` for, in every host `hostWith` makes. */
+const spawns: Parameters<Remy["spawn"]>[0][] = [];
+
 async function hostWith(
   config: Config,
   sessions: SessionRef[],
@@ -120,7 +123,10 @@ async function hostWith(
   const logs: string[] = [];
   const h = new ExtensionHost({
     post: async (text) => (posts.push(text), "id"),
-    spawn: async () => ({ name: "x", label: "x", id: "x", cwd: "/", worktree: true, output: "" }),
+    spawn: async (opts) => {
+      spawns.push(opts);
+      return { name: "x", label: "x", id: "x", cwd: "/", worktree: true, output: "", model: "sonnet", effort: "max" };
+    },
     close: async () => "",
     tell: () => {},
     sessions: () => sessions,
@@ -648,4 +654,24 @@ test("a `remy factory start` that restarts a held run remembers its agents as ea
   await s.h.emit("tick", { at: 1 });
   expect(s.saved().runs[url]).toMatchObject({ stage: "running", step: 0, head: "bbb" });
   expect(s.saved().runs[url].earlier).toEqual([{ name: "older", id: "o1" }, { name: "old-agent" }]);
+});
+
+test("a step agent is started for its step with the repo's models, and its run keeps what it runs on", async () => {
+  const MODELS = `import { agent, defineFactory } from "remy/factory";
+export default defineFactory({ autonomy: "merge", models: { review: { model: "sonnet", effort: "max" } }, steps: [agent("review", { skill: "/remy:review" })] });
+`;
+  const root = repo("api-models", MODELS);
+  const run = { ...savedRun(root, 7, "running"), fixes: 0 };
+  const open = { ...pr, state: "OPEN", head: "aaa", lines: 1, files: [], allFiles: true, mergeable: "MERGEABLE" };
+  const { h, saved } = await hostWithRuns([run], { extensions: { repos: ["api-models"] } }, { pr: async () => open });
+  spawns.length = 0;
+  await h.emit("tick", { at: 1 });
+  expect(spawns).toEqual([
+    expect.objectContaining({
+      step: "review",
+      models: { review: { model: "sonnet", effort: "max" } },
+      role: "factory",
+    }),
+  ]);
+  expect(saved()[run.pr]!.agent).toMatchObject({ name: "x", model: "sonnet", effort: "max" });
 });
