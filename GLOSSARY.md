@@ -40,11 +40,11 @@ What Remy's agents did for a PR, or one agent did, read from Claude Code's trans
 _Avoid_: log, history
 
 **Slack task**:
-Work the user started from a Slack channel thread, by mentioning the bot or with the trigger emoji. Remy saves the thread as it was, with its attachments, and everyone who works on the change reads it: the agent that makes it and the factory's agents that check and fix it ([ADR-0022](docs/adr/0022-factory-agents-read-the-slack-thread.md)).
+Work the user started from a Slack channel thread, by mentioning the bot or with the trigger emoji. Remy saves the thread as it was, with its attachments, and everyone who works on the change reads it: the agent that makes it and the factory's agents that check and fix it ([ADR-0023](docs/adr/0023-factory-agents-read-the-slack-thread.md)).
 _Avoid_: ticket, issue; report (what `remy report` sends)
 
 **Reporter**:
-The person who wrote about the problem in the Slack thread a Slack task came from. Remy tells them there when the change is checked on an environment ([ADR-0023](docs/adr/0023-the-slack-thread-hears-when-its-done.md)).
+The person who wrote about the problem in the Slack thread a Slack task came from. Remy tells them there when the change is checked on an environment ([ADR-0024](docs/adr/0024-the-slack-thread-hears-when-its-done.md)).
 _Avoid_: requester (the user, who handed the thread to Remy), customer
 
 **Waiting list**:

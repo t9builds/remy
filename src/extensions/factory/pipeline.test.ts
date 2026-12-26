@@ -189,7 +189,7 @@ describe("the ADR-0004 pipeline", () => {
     expect(w.asked).toEqual([]);
   });
 
-  describe("telling whoever reported the problem in Slack (ADR-0023)", () => {
+  describe("telling whoever reported the problem in Slack (ADR-0024)", () => {
     const FLAG = "--for-reporter";
     /** The newest agent passes, with a message for the reporter. */
     const pass = (w: ReturnType<typeof world>["w"], forReporter?: string) => {

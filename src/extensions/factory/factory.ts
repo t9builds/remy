@@ -6,7 +6,7 @@
  * machine's PRs) and for each PR you named with `remy factory start` (ADR-0013), moves every run on (pipeline.ts),
  * and keeps the waiting list in step: a run in progress keeps its session off the list, a held one is a judgment call
  * on it. A run whose change came from a Slack thread keeps its progress out of that thread, and DMs you when it holds
- * (ADR-0023). A start report is taken once: the `starts` state remembers it after its run is dropped. Autonomy is the
+ * (ADR-0024). A start report is taken once: the `starts` state remembers it after its run is dropped. Autonomy is the
  * lower of the repo's and yours (ADR-0006). Step agents count against `maxFactoryAgents`, and a usage limit pauses new
  * ones for a while. A workspace with `autoPickup` also has your own new PRs started without
  * a session or `remy factory start` (auto-pickup.ts, ADR-0018).

@@ -35,7 +35,7 @@ export type Report = {
   step: string;
   verdict?: "pass" | "fail" | "fixed";
   summary?: string;
-  /** For the person who reported the problem in Slack, in their words: what was wrong and how it is now (ADR-0023). */
+  /** For the person who reported the problem in Slack, in their words: what was wrong and how it is now (ADR-0024). */
   forReporter?: string;
   /** The PR's head when the agent reported. It can be newer than the commit the agent read. */
   head?: string;
@@ -72,7 +72,7 @@ export type Run = {
   session: string;
   workspace: string;
   about?: string;
-  /** The Slack task the change was made for; every agent of the run gets its thread (ADR-0022). */
+  /** The Slack task the change was made for; every agent of the run gets its thread (ADR-0023). */
   slackTask?: string;
   /** Environments the person who reported it was told the change is on, so each is said once. */
   told?: string[];
@@ -169,7 +169,7 @@ export type Env = {
   reports(): Report[];
   /** Ask the user; the answer lands in `run.ask.answer` and the run moves on at the next tick. */
   ask(run: Run, question: string): void;
-  /** Tell the author how the run goes. `urgent`: they have to see it, even for a run that keeps quiet (ADR-0023). */
+  /** Tell the author how the run goes. `urgent`: they have to see it, even for a run that keeps quiet (ADR-0024). */
   notify(run: Run, text: string, urgent?: boolean): Promise<void>;
   /** Post in the Slack thread the change came from, to the person who reported it. */
   tellReporter(run: Run, text: string): Promise<void>;

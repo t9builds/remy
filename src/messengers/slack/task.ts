@@ -1,7 +1,7 @@
 /**
  * A task started from a Slack thread (a mention of the bot or the trigger emoji). The daemon writes it to
  * ~/.remy/tasks/<id>/task.json; `remy spawn --slack-task <id>` turns it into the agent's prompt, and the factory's
- * agents get its thread after their own prompt (ADR-0022).
+ * agents get its thread after their own prompt (ADR-0023).
  */
 
 import { readJson } from "../../shared/json-file";
