@@ -1892,14 +1892,21 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   const autonomy = (f) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
   const label = (r) => `factory:${r.repo.split("/").pop()}#${r.number}`;
   const pendingAsks = new Map;
+  const withdraw = (run) => {
+    pendingAsks.get(run.pr)?.abort();
+    pendingAsks.delete(run.pr);
+  };
   function ask(run, question) {
+    withdraw(run);
+    const asked = run.ask;
     const ctl = new AbortController;
     pendingAsks.set(run.pr, ctl);
-    remy.ask(question, { session: label(run), workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
+    const session = `${label(run)}@${run.since.toString(36)}`;
+    remy.ask(question, { session, workspace: run.workspace, signal: ctl.signal }).then(async (answer) => {
       if (pendingAsks.get(run.pr) === ctl)
         pendingAsks.delete(run.pr);
       const r = runs[run.pr];
-      if (!r?.ask || r.ask.answer !== undefined)
+      if (!r?.ask || r.ask !== asked || r.ask.answer !== undefined)
         return;
       if (r.ask.purpose === "fix" && YES.test(answer)) {
         const failed = r.reports.findLast((x) => x.verdict === "fail");
@@ -1909,7 +1916,7 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
         });
         await remy.post(`Started *${spawned.name}* on a fix for #${r.number}.`, { workspace: r.workspace });
       }
-      r.ask.answer = answer;
+      asked.answer = answer;
       save();
     }).catch((e) => {
       if (pendingAsks.get(run.pr) === ctl)
@@ -1952,11 +1959,10 @@ var createFactory = (world = {}, pickup = {}) => (remy) => {
   };
   function syncWaitingList(run) {
     const base = { key: run.pr, label: run.session, session: run.session, workspace: run.workspace, url: run.pr };
-    if (run.stage === "done") {
-      pendingAsks.get(run.pr)?.abort();
-      pendingAsks.delete(run.pr);
+    if (run.stage !== "asking")
+      withdraw(run);
+    if (run.stage === "done")
       return remy.waitingList.remove(run.pr);
-    }
     if (run.stage === "held")
       return remy.waitingList.add({
         ...base,

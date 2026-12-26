@@ -89,19 +89,28 @@ export const createFactory =
     const autonomy = (f: Factory) => lowerLevel(f.autonomy ?? "notify", remy.config.autonomy ?? "notify");
     const label = (r: Run) => `factory:${r.repo.split("/").pop()}#${r.number}`;
 
-    // Each run's pending ask, so a run that ends can withdraw its question.
+    // Each run's pending ask, so a run that moves on without its answer can withdraw the question.
     const pendingAsks = new Map<string, AbortController>();
+    const withdraw = (run: Run) => {
+      pendingAsks.get(run.pr)?.abort();
+      pendingAsks.delete(run.pr);
+    };
 
     function ask(run: Run, question: string) {
+      withdraw(run);
+      const asked = run.ask;
       const ctl = new AbortController();
       pendingAsks.set(run.pr, ctl);
+      // A thread of its own per question (`since` is when it was asked, and survives a restart): messengers tag a reply
+      // with its thread's session, so one to an older question never answers this one.
+      const session = `${label(run)}@${run.since.toString(36)}`;
       remy
-        .ask(question, { session: label(run), workspace: run.workspace, signal: ctl.signal })
+        .ask(question, { session, workspace: run.workspace, signal: ctl.signal })
         // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 16); don't add to it
         .then(async (answer) => {
           if (pendingAsks.get(run.pr) === ctl) pendingAsks.delete(run.pr);
           const r = runs[run.pr];
-          if (!r?.ask || r.ask.answer !== undefined) return;
+          if (!r?.ask || r.ask !== asked || r.ask.answer !== undefined) return;
           if (r.ask.purpose === "fix" && YES.test(answer)) {
             const failed = r.reports.findLast((x) => x.verdict === "fail");
             const spawned = await remy.spawn({
@@ -110,7 +119,7 @@ export const createFactory =
             });
             await remy.post(`Started *${spawned.name}* on a fix for #${r.number}.`, { workspace: r.workspace });
           }
-          r.ask.answer = answer;
+          asked.answer = answer;
           save();
         })
         .catch((e) => {
@@ -161,12 +170,9 @@ export const createFactory =
     /** The waiting list: a run in progress keeps its session off it; a held one is a judgment call on it. */
     function syncWaitingList(run: Run) {
       const base = { key: run.pr, label: run.session, session: run.session, workspace: run.workspace, url: run.pr };
-      if (run.stage === "done") {
-        // A run that ended with its question unanswered (an offer that lapsed, a merge by hand) withdraws it.
-        pendingAsks.get(run.pr)?.abort();
-        pendingAsks.delete(run.pr);
-        return remy.waitingList.remove(run.pr);
-      }
+      // A run that went on with its question unanswered (an offer that lapsed, a merge by hand) withdraws it.
+      if (run.stage !== "asking") withdraw(run);
+      if (run.stage === "done") return remy.waitingList.remove(run.pr);
       if (run.stage === "held")
         return remy.waitingList.add({
           ...base,
