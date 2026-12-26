@@ -15,7 +15,11 @@ import { fromUser, type Slack, type SlackMessage } from "./client";
 export type WatchState = {
   /** Per channel: newest top-level ts seen, and per thread root the last reply ts read. */
   channels: Record<string, { since: string; threads: Record<string, string> }>;
-  /** "channel:ts" of messages already acted on → when. */
+  /**
+   * "channel:ts" of messages already acted on → when. Kept for good: an emoji stays on its message, and one that comes
+   * back into view (say, after a newer message is deleted) would start its task again.
+   * shortcut: about 40 bytes per trigger, never dropped; cap it if a state file ever holds tens of thousands.
+   */
   handled: Record<string, number>;
   /** reactions.list has been read once (its first read only records). */
   reactionsBaseline?: boolean;
@@ -64,8 +68,6 @@ export class ChannelWatcher {
     }
     for (const ch of this.channels) await this.scanChannel(ch);
     if (!this.reactionsOff) await this.scanReactions();
-    const old = Date.now() - 14 * 24 * 3600_000;
-    for (const [k, at] of Object.entries(state.handled)) if (at < old) delete state.handled[k];
   }
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 27); don't add to it

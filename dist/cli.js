@@ -3177,10 +3177,6 @@ class ChannelWatcher {
       await this.scanChannel(ch);
     if (!this.reactionsOff)
       await this.scanReactions();
-    const old = Date.now() - 14 * 24 * 3600000;
-    for (const [k, at] of Object.entries(state.handled))
-      if (at < old)
-        delete state.handled[k];
   }
   async scanChannel(ch) {
     const msgs = await this.slack.recent(ch.id, 100);
