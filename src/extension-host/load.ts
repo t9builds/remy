@@ -16,10 +16,6 @@ import { discover, type ExtensionHost, importExtension } from "./host";
 
 const USER_EXTENSIONS = join(REMY_DIR, "extensions");
 
-/** The extension folders of the trusted repos, by repo name. */
-const repoExtensionDirs = (config: Config) =>
-  trustedRepos(config).map((r) => ({ ...r, dir: r.root && join(r.root, ".remy", "extensions") }));
-
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: debt from before the limit (complexity 16); don't add to it
 export async function loadExtensions(
   host: ExtensionHost,
@@ -27,12 +23,11 @@ export async function loadExtensions(
   { builtins = BUILTINS, userDir = USER_EXTENSIONS } = {},
 ) {
   const disabled = new Set(config.extensions?.disabled ?? []);
-  const skip = (name: string) => disabled.has(name);
   for (const [name, ext] of Object.entries(builtins))
-    if (!skip(name)) await host.load(`builtin:${name}`, "built in", ext);
+    if (!disabled.has(name)) await host.load(`builtin:${name}`, "built in", ext);
 
   const fromFile = async (name: string, path: string) => {
-    if (skip(name)) return;
+    if (disabled.has(name)) return;
     let ext: Extension;
     try {
       ext = await importExtension(path);
@@ -43,9 +38,11 @@ export async function loadExtensions(
     await host.load(name, path, ext);
   };
   for (const { name, path } of discover(userDir)) await fromFile(name, path);
-  for (const r of repoExtensionDirs(config)) {
-    if (r.error) host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
-    else for (const { name, path } of discover(r.dir!)) await fromFile(`${r.repo}/${name}`, path);
+  for (const r of trustedRepos(config)) {
+    if (r.root === undefined) host.loaded.push({ name: `${r.repo}/*`, from: "extensions.repos", error: r.error });
+    else
+      for (const { name, path } of discover(join(r.root, ".remy", "extensions")))
+        await fromFile(`${r.repo}/${name}`, path);
   }
   for (const pkg of config.extensions?.packages ?? []) {
     let path: string;

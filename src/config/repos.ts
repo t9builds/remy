@@ -1,5 +1,5 @@
 /** Repos named in the config, found on disk: by path or by name under `repoRoots`. */
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { Config } from "../sdk/config";
 import type { TrustedRepo } from "../sdk/extension";
@@ -10,7 +10,7 @@ export function resolveRepo(repo: string, roots: string[]): string {
   if (existsSync(join(direct, ".git"))) return direct;
   for (const root of roots) {
     const p = join(root, repo);
-    if (existsSync(p) && statSync(p).isDirectory() && existsSync(join(p, ".git"))) return p;
+    if (existsSync(join(p, ".git"))) return p;
   }
   throw new Error(`No git repo "${repo}" (checked it as a path and under ${roots.join(", ")})`);
 }

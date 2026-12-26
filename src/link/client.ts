@@ -112,12 +112,10 @@ export class LinkClient {
 export function askDaemon<T = unknown>(path: string, request: Request, args?: unknown, timeoutMs = 5_000) {
   return new Promise<T | undefined>((resolve, reject) => {
     const s = createConnection(path);
-    let settled = false;
+    // Settle before destroying: the "close" that follows resolves too, and only the first one counts.
     const done = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      s.destroy();
       fn();
+      s.destroy();
     };
     s.setTimeout(timeoutMs, () => done(() => resolve(undefined)));
     s.on("error", () => done(() => resolve(undefined)));

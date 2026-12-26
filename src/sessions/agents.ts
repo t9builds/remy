@@ -5,7 +5,7 @@ export type AgentRow = {
   sessionId: string;
   name: string;
   kind: string;
-  status: string;
+  status?: string;
   cwd: string;
   startedAt: number;
   /** A background session's short id, the one `claude stop`, `logs` and `rm` take (they don't take the full id). */

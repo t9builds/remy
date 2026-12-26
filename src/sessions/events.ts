@@ -1,6 +1,6 @@
 /** `~/.remy/events.jsonl`, the log the hooks append to and the daemon reads; rotated so it stays small. */
 import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { ensureDir } from "../shared/json-file";
+import { ensureDir, readJsonl } from "../shared/json-file";
 import { PATHS } from "../shared/paths";
 
 /**
@@ -11,7 +11,7 @@ import { PATHS } from "../shared/paths";
 export type RemyEvent = {
   ts: number;
   event: string; // Stop | Notification | SessionEnd | PermissionRequest | PostToolUse | PostToolUseFailure
-  type?: string; // notification_type for Notification, reason for SessionEnd, the tool for the other two
+  type?: string; // notification_type for Notification, reason for SessionEnd, the tool for the others
   session_id: string;
   cwd?: string;
   message?: string;
@@ -38,19 +38,4 @@ function rotate() {
   } catch {}
 }
 
-export function readEvents(): RemyEvent[] {
-  try {
-    return readFileSync(PATHS.events, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .flatMap((l) => {
-        try {
-          return [JSON.parse(l) as RemyEvent];
-        } catch {
-          return [];
-        }
-      });
-  } catch {
-    return [];
-  }
-}
+export const readEvents = () => readJsonl<RemyEvent>(PATHS.events);

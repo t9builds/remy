@@ -17,7 +17,6 @@ function registerModule() {
 
 export type Loaded = { factory?: Factory; error?: string; mtime: number };
 
-/** `<root>/.remy/factory.ts`, checked; loaded again whenever the file changes. */
 export async function loadFactory(root: string): Promise<Loaded> {
   const path = join(root, ".remy", "factory.ts");
   if (!existsSync(path)) return { mtime: 0 };

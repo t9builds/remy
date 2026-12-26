@@ -1,5 +1,5 @@
 /**
- * What the channel server needs from a chat app (Slack or Telegram): post and edit messages, ask the user to approve
+ * What the daemon needs from a chat app (Slack or Telegram): post and edit messages, ask the user to approve
  * the coordinator's own tool calls, and read the user's messages. Each workspace in the config gets one; workspaces.ts
  * builds it.
  *

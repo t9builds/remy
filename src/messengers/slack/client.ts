@@ -69,7 +69,7 @@ export class Slack {
   }
 
   /** The latest `limit` top-level messages, oldest first; each carries reply_count, latest_reply and reactions. */
-  async recent(channel: string, limit = 100): Promise<SlackMessage[]> {
+  async recent(channel: string, limit: number): Promise<SlackMessage[]> {
     const r = await this.call("conversations.history", { channel, limit });
     return (r.messages as SlackMessage[]).reverse();
   }
@@ -98,7 +98,7 @@ export class Slack {
   }
 
   /** Messages `user` reacted to recently, newest first. */
-  async reactedBy(user: string, limit = 20): Promise<{ channel: string; message: SlackMessage }[]> {
+  async reactedBy(user: string, limit: number): Promise<{ channel: string; message: SlackMessage }[]> {
     const r = await this.call("reactions.list", { user, limit, full: true });
     return (r.items as any[])
       .filter((i) => i.type === "message" && i.message)

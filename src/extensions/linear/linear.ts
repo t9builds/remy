@@ -119,7 +119,7 @@ export const createLinear =
     const retryAt = new Map<string, number>();
     // When a workspace's missing key was last looked for: reading it may spawn the keychain, which blocks the daemon.
     const noKeyAt = new Map<string, number>();
-    // The last `factory.run` per PR, also for PRs not tracked yet: a state raised while one is adopted isn't raised again.
+    // The last `factory.run` per PR not tracked yet: a state raised while one is adopted isn't raised again.
     const runs = new Map<string, FactoryRun>();
     const apis = new Map<string, LinearApi>();
     const teams = new Map<string, Promise<{ id: string; states: WorkflowState[] } | undefined>>();
@@ -336,7 +336,6 @@ export const createLinear =
     remy.on("factory.run", async ({ run }) => {
       const t = tracked[run.pr];
       if (!t) return remember(run);
-      runs.set(run.pr, run);
       t.run = { state: run.state, merged: run.merged };
       if (run.merged) t.pr = { ...t.pr, state: "MERGED" };
       // A run that ended unmerged may have ended because the PR was closed; its session may be gone, so ask GitHub.

@@ -275,7 +275,7 @@ test("the external watcher's PRs are taken on first run and not started again", 
 test("`remy factory` says when auto-pickup last looked, whether it failed, and what it started", () => {
   expect(formatPickup(undefined, false)).toBe("Auto-pickup: no look yet.");
   const at = Date.parse("2026-11-16T18:00:00Z");
-  const text = formatPickup({ polledAt: at, error: "HTTP 502", started: [{ pr: open().url, at }] }, true);
+  const text = formatPickup({ polledAt: at, error: "HTTP 502", polled: {}, started: [{ pr: open().url, at }] }, true);
   expect(text).toStartWith("Auto-pickup: paused by ~/.remy/autopickup-disabled; last looked ");
   expect(text).toContain("failed: HTTP 502.");
   expect(text).toContain(`  started ${open().url} at `);

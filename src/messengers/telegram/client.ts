@@ -15,7 +15,7 @@ export type TgUpdate = {
   message?: TgMessage;
   callback_query?: { id: string; from: TgUser; message?: TgMessage; data?: string };
 };
-export type Button = { text: string; data: string };
+export type Button = { text: string; callback_data: string };
 
 export class Telegram {
   constructor(private token: string) {}
@@ -90,7 +90,7 @@ export class Telegram {
         link_preview_options: { is_disabled: true },
         reply_parameters:
           i === 0 && opts.replyTo ? { message_id: opts.replyTo, allow_sending_without_reply: true } : undefined,
-        reply_markup: i === parts.length - 1 && opts.buttons ? keyboard(opts.buttons) : undefined,
+        reply_markup: i === parts.length - 1 && opts.buttons ? { inline_keyboard: opts.buttons } : undefined,
       };
       ids.push((await this.withHtml("sendMessage", params, part)).message_id);
     }
@@ -124,10 +124,6 @@ export class Telegram {
     }
   }
 }
-
-const keyboard = (rows: Button[][]) => ({
-  inline_keyboard: rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data }))),
-});
 
 export class TelegramError extends Error {
   constructor(

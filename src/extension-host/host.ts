@@ -255,8 +255,7 @@ export function discover(dir: string): { name: string; path: string }[] {
 
 /** The module's default export, which must be a function. */
 export async function importExtension(path: string): Promise<Extension> {
-  const mod = await import(path);
-  const ext = mod.default ?? mod;
+  const { default: ext } = await import(path);
   if (typeof ext !== "function") throw new Error("it must export default (remy) => { … }");
   return ext as Extension;
 }
